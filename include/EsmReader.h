@@ -92,4 +92,31 @@ namespace Esm
     // the LIVE HandScanner shows beyond the per-species slot+0x08 set; the mod writes them too so a
     // remotely-greened creature's panel matches a real scan. Empty for flora / no-ability fauna.
     std::vector<std::uint32_t> GetSpeciesActorMarkers(std::uint32_t speciesFormId);
+
+    // The PERK-GATED catalog markers a real hand scan adds for this species when the player holds the
+    // gating perk — the markers GetSpeciesMarkers deliberately drops. In Starfield.esm these are:
+    //   flora 0x00160C96: HandScannerAnyDomesticate 0x002634BD, HandScannerAnyDiet 0x002634BB
+    //                     (HasKeyword OutpostCanDomesticate 0x002AC11D AND HasPerk Skill_Botany 0x002C5557)
+    //   fauna 0x00160C97: HandScannerAnyDomesticate 0x002634BD (HasKeyword 0x002AC11D AND HasPerk
+    //                     Skill_Zoology 0x002C5552), HandScannerAnyNonLethalHarvest_Display 0x0023E910
+    //                     (HasKeyword 0x002634BC AND HasPerk Skill_Zoology)
+    // Only catalog entries whose condition block contains func 448 HasPerk are considered; each is
+    // evaluated with func 448 = "param1 in playerPerks" and func 560 HasKeyword against the species'
+    // own KWDA plus its OMOD-granted keywords. 0x002634BD in slot+0x08 is EXACTLY what the outpost
+    // Greenhouse / Animal Husbandry candidate lists test (ID_74364 / ID_74417 via ID_83042).
+    // `playerPerks` = runtime FormIDs of the perks the player has at rank >= 1 (only the gating perks
+    // matter). Returns an empty vector for unknown forms or when no gated marker passes.
+    std::vector<std::uint32_t> GetSpeciesPerkMarkers(std::uint32_t                     speciesFormId,
+                                                     const std::vector<std::uint32_t>& playerPerks,
+                                                     std::uint32_t                     planetFormId = 0);
+
+    // Every perk (runtime FormID) a HandScanner catalog condition tests with func 448 HasPerk — the
+    // perks worth checking on the player before calling GetSpeciesPerkMarkers (Skill_Botany /
+    // Skill_Zoology in vanilla). Sorted, de-duplicated; empty if the catalogs failed to parse.
+    std::vector<std::uint32_t> GetCatalogGatingPerks();
+
+    // True if the species' own KWDA or an OMOD-granted keyword includes keywordFormId (runtime ids) —
+    // the keyword set the live engine sees on a spawned ref of this species (e.g. FloraTypeOrganic,
+    // which gates the vanilla scan-complete XP for flora).
+    bool SpeciesHasKeyword(std::uint32_t speciesFormId, std::uint32_t keywordFormId);
 }

@@ -94,6 +94,10 @@ namespace
     constexpr std::uint16_t kFuncHasKeyword     = 560;  // HasKeyword(species, param1) -> granted-kw set
     constexpr std::uint16_t kFuncGetActorValue  = 14;   // GetActorValue(0x0023E905) -> FLOR PRPS repro N
     constexpr std::uint16_t kFuncEvalCondForm   = 837;  // EvaluateConditionForm(param1) -> recurse CNDF
+    // 448 HasPerk(param1) — authored in the catalogs ONLY with runOn = Reference PlayerRef (0x14), so it
+    // tests the PLAYER's perk (Skill_Botany / Skill_Zoology), never the species. Unresolvable offline;
+    // resolved only by GetSpeciesPerkMarkers when the caller supplies the player's perk set.
+    constexpr std::uint16_t kFuncHasPerk        = 448;
 
     // CTDA payload (32 bytes): op@+0x00 u8, comp f32@+0x04, func u16@+0x08, param1 u32@+0x0C.
     constexpr std::size_t kCtdaSize      = 32;
@@ -452,6 +456,11 @@ namespace
         std::vector<std::uint32_t> grantedKw;    // FAUNA: keywords granted via OBTS->OMOD->NKEY (func 560)
         std::int32_t               reproAv {0};  // FLORA: FLOR PRPS reproduction value N (func 14); 0 if none
         std::uint8_t               abilityMask {0};  // FAUNA: func-699 Abilities/Resistances/Weaknesses bitmask
+        // The record's OWN KWDA keywords (FLOR or NPC_). Used ONLY by the perk-gated evaluation
+        // (GetSpeciesPerkMarkers): e.g. OutpostCanDomesticate 0x002AC11D lives in a FLOR's KWDA, and in
+        // a handful of NPC_ KWDAs (most fauna are granted it via NKEY -> grantedKw). Kept out of the
+        // base green-set evaluation so the validated 17/17 sets are unchanged.
+        std::vector<std::uint32_t> ownKw;
     };
 
     // One parsed CTDA condition.
@@ -502,6 +511,7 @@ namespace
         std::unordered_map<std::uint32_t, OmodRaw>                     omod;       // OMOD -> raw grants
         std::unordered_map<std::uint32_t, std::vector<std::uint32_t>>  npcObts;    // NPC_ -> [OBTS OMOD]
         std::unordered_map<std::uint32_t, std::int32_t>                florRepro;  // FLOR -> PRPS repro N
+        std::unordered_map<std::uint32_t, std::vector<std::uint32_t>>  ownKwda;    // FLOR/NPC_ -> own KWDA
     };
 
     // Walk every record in a top-level group body (records + nested GRUPs), decompressing as needed,
@@ -557,8 +567,8 @@ namespace
     }
 
     // Parse a 32-byte CTDA payload. param1 is remapped when the function's parameter is a FormID
-    // (858 planet-trait keyword / 560 granted keyword / 837 CNDF); other funcs either ignore param1
-    // (882, 14) or drop the marker entirely (perk/display gated), so their raw value is kept.
+    // (858 planet-trait keyword / 560 granted keyword / 837 CNDF / 448 HasPerk perk); other funcs either
+    // ignore param1 (882, 14) or drop the marker entirely (display gated), so their raw value is kept.
     Ctda ParseCtda(const std::uint8_t* p, const Remapper& remap)
     {
         Ctda c;
@@ -566,7 +576,8 @@ namespace
         std::memcpy(&c.comp, p + kCtdaCompOff, 4);
         std::memcpy(&c.func, p + kCtdaFuncOff, 2);
         std::memcpy(&c.param1, p + kCtdaParam1Off, 4);
-        if (c.func == kFuncGetPlanetTrait || c.func == kFuncHasKeyword || c.func == kFuncEvalCondForm)
+        if (c.func == kFuncGetPlanetTrait || c.func == kFuncHasKeyword || c.func == kFuncEvalCondForm ||
+            c.func == kFuncHasPerk)
             c.param1 = remap(c.param1);
         return c;
     }
@@ -702,6 +713,26 @@ namespace
             }
         });
         return omods;
+    }
+
+    // A record's own KWDA keyword list (first KWDA subrecord), remapped to runtime ids.
+    std::vector<std::uint32_t> RecordKwda(const std::uint8_t* data, std::size_t dataSize, const Remapper& remap)
+    {
+        std::vector<std::uint32_t> kws;
+        bool                       done = false;
+        ForEachSubrecord(data, dataSize, [&](std::uint32_t ssig, const std::uint8_t* p, std::size_t sz) {
+            if (ssig != kSubKWDA || done)
+                return;
+            done = true;
+            for (std::size_t off = 0; off + 4 <= sz; off += 4)
+            {
+                std::uint32_t kw;
+                std::memcpy(&kw, p + off, 4);
+                if (const auto rt = remap(kw); rt != 0)
+                    kws.push_back(rt);
+            }
+        });
+        return kws;
     }
 
     // The FLOR's reproduction value N from the first PRPS triple with AVIF == 0x0023E905 (func-14
@@ -840,6 +871,9 @@ namespace
         const std::vector<std::uint32_t>*                           skw;     // species keywords (func 560)
         const std::vector<std::uint32_t>*                           traits;  // planet traits (func 858)
         std::int32_t                                                av;      // GetActorValue (func 14)
+        // func 448 HasPerk: the PLAYER's perks (rank >= 1). nullptr = unresolvable (marker dropped) —
+        // the default for the base green set, which is defined WITHOUT perk-gated markers.
+        const std::vector<std::uint32_t>*                           perks {nullptr};
     };
 
     bool ContainsId(const std::vector<std::uint32_t>& v, std::uint32_t id)
@@ -877,6 +911,10 @@ namespace
             return ContainsId(*ctx.skw, it.param1) ? 1.0f : 0.0f;
         case kFuncGetActorValue:
             return static_cast<float>(ctx.av);
+        case kFuncHasPerk:
+            if (ctx.perks == nullptr)
+                return std::nullopt;  // perk unknown -> marker dropped (base green set)
+            return ContainsId(*ctx.perks, it.param1) ? 1.0f : 0.0f;
         case kFuncEvalCondForm:
         {
             if (depth >= kMaxCondFormDepth || ctx.cndf == nullptr)
@@ -1151,7 +1189,10 @@ namespace
                 if (sig != kSigNPC_)
                     return;
                 if (const auto rt = remap(formid); rt != 0)
+                {
                     raw.npcObts.insert_or_assign(rt, NpcObtsOmods(data, dataSize, remap));
+                    raw.ownKwda.insert_or_assign(rt, RecordKwda(data, dataSize, remap));
+                }
             });
         }
         if (!florGroup.empty())
@@ -1162,7 +1203,10 @@ namespace
                 if (sig != kSigFLOR)
                     return;
                 if (const auto rt = remap(formid); rt != 0)
+                {
                     raw.florRepro.insert_or_assign(rt, FloraReproN(data, dataSize, remap));
+                    raw.ownKwda.insert_or_assign(rt, RecordKwda(data, dataSize, remap));
+                }
             });
         }
 
@@ -1236,6 +1280,9 @@ namespace
             info.kingdom = Kingdom::kFlora;
             info.reproAv = repro;
         }
+        for (auto& [fid, kws] : raw.ownKwda)
+            if (const auto it = tables.species.find(fid); it != tables.species.end())
+                it->second.ownKw = std::move(kws);
 
         spdlog::info("EsmReader: markers resolved — floraCatalog={} faunaCatalog={} cndf={} omod={} "
                      "mgef={} spel={} perk={} | NPC_ {} ({} with ability) FLOR {}",
@@ -1350,6 +1397,79 @@ namespace Esm
             return EvalCatalog(g_markers.floraCatalog, ctx);
         }
         return {};
+    }
+
+    std::vector<std::uint32_t> GetSpeciesPerkMarkers(std::uint32_t speciesFormId,
+                                                     const std::vector<std::uint32_t>& playerPerks,
+                                                     std::uint32_t planetFormId)
+    {
+        EnsureParsed();
+        const auto it = g_markers.species.find(speciesFormId);
+        if (it == g_markers.species.end())
+            return {};
+        const SpeciesMarkerInfo& info = it->second;
+        const Catalog*           cat  = info.kingdom == Kingdom::kFauna ? &g_markers.faunaCatalog :
+                                        info.kingdom == Kingdom::kFlora ? &g_markers.floraCatalog :
+                                                                          nullptr;
+        if (!cat)
+            return {};
+
+        static const std::vector<std::uint32_t> kNoIds;
+        const auto                               tit = g_markers.planetTraits.find(planetFormId);
+        const std::vector<std::uint32_t>&        traits =
+            (tit != g_markers.planetTraits.end()) ? tit->second : kNoIds;
+
+        // The live engine evaluates HasKeyword against the scanned REF, whose keyword set is the base
+        // record's KWDA plus anything its OMODs grant -> test the union here.
+        std::vector<std::uint32_t> kw = info.grantedKw;
+        for (const auto k : info.ownKw)
+            if (!ContainsId(kw, k))
+                kw.push_back(k);
+
+        EvalCtx ctx;
+        ctx.cndf   = &g_markers.cndf;
+        ctx.traits = &traits;
+        ctx.skw    = &kw;
+        ctx.av     = info.kingdom == Kingdom::kFlora ? info.reproAv : 0;
+        ctx.perks  = &playerPerks;
+
+        std::vector<std::uint32_t> out;
+        for (std::size_t i = 0; i < cat->lnam.size(); ++i)
+        {
+            const auto cit = cat->condByIdx.find(static_cast<std::int32_t>(i));
+            if (cit == cat->condByIdx.end())
+                continue;  // unconditional -> already in the base set
+            const auto& conds = cit->second;
+            if (std::none_of(conds.begin(), conds.end(), [](const Ctda& c) { return c.func == kFuncHasPerk; }))
+                continue;  // not perk-gated -> the base set owns it
+            if (const auto r = EvalCondList(conds, ctx, 0); r.has_value() && *r)
+                out.push_back(cat->lnam[i]);
+        }
+        return out;
+    }
+
+    std::vector<std::uint32_t> GetCatalogGatingPerks()
+    {
+        EnsureParsed();
+        std::vector<std::uint32_t> out;
+        for (const Catalog* cat : {&g_markers.floraCatalog, &g_markers.faunaCatalog})
+            for (const auto& [idx, conds] : cat->condByIdx)
+                for (const auto& c : conds)
+                    if (c.func == kFuncHasPerk && c.param1 != 0 && !ContainsId(out, c.param1))
+                        out.push_back(c.param1);
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+
+    bool SpeciesHasKeyword(std::uint32_t speciesFormId, std::uint32_t keywordFormId)
+    {
+        EnsureParsed();
+        if (keywordFormId == 0)
+            return false;
+        const auto it = g_markers.species.find(speciesFormId);
+        if (it == g_markers.species.end())
+            return false;
+        return ContainsId(it->second.ownKw, keywordFormId) || ContainsId(it->second.grantedKw, keywordFormId);
     }
 
     std::vector<std::uint32_t> GetSpeciesActorMarkers(std::uint32_t speciesFormId)

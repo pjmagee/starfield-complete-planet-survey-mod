@@ -44,6 +44,33 @@ namespace Engine
     using fn_bstarray_grow_t = std::uint32_t* (*)(std::int64_t* header, std::uint32_t* pos, const std::uint32_t* value);
     using fn_resolve_canonical_form_t = std::uintptr_t (*)(void* form);
     using fn_refresh_starmap_t = void (*)(void* controller, std::uint32_t planetId);
+    // ID_101224: Actor perk lookup -> PerkRankData* {BGSPerk* perk @+0, u8 rank @+8} or null when the
+    // actor lacks the perk (Papyrus HasPerk ID_116660 = result && rank != 0). Takes the actor's own
+    // perk read lock (+0x36C).
+    using fn_find_perk_rank_t = void* (*)(void* actor, void* perk);
+    // ID_101322: AwardXP(player, amount /*XMM1*/, reason, applyPerkMult, src, unused, unused). The
+    // vanilla scan path passes (PlayerRef, *ID_909785, 0xD "Scan", 1, ref, 0, 0); Papyrus
+    // RewardPlayerXP (ID_117447) passes a null src, so a null ref is a supported input.
+    using fn_award_xp_t = void (*)(void* player, float amount, std::int32_t reason, bool applyPerkMult, void* src,
+                                   void* unused1, void* unused2);
+    // ID_83019: dispatch the ObjectScannedEvent (source ID_83018) — sinks: the MiscStats handler
+    // (Flora/Fauna Fully Scanned, Unique Creatures), BGSPlanetContentManager, script registrations.
+    // A null ref becomes the invalid handle (ID_944496); the vanilla temp-ref path (ID_52160) calls it
+    // as (planet, biome, ref, formId, 100, 1) — we pass the same constants.
+    using fn_fire_object_scanned_t = void (*)(std::uint32_t planetId, std::uint32_t biomeId, void* ref,
+                                              std::uint32_t formId, std::uint8_t pct, std::uint8_t newly);
+
+    // Mod-local ids CommonLibSF does not (yet) name — the real-scan side effects the species green
+    // path replicates (perk-gated markers, scan XP, ObjectScannedEvent). Bound through the SAME
+    // X-macro table below (probe + direct RVA), never as a bare REL::Relocation.
+    namespace CpsIds
+    {
+        inline constexpr REL::ID FindPerkRank {101224};             // Actor -> PerkRankData* | null
+        inline constexpr REL::ID AwardXP {101322};                  // player XP award (+ XP-gained event)
+        inline constexpr REL::ID ScanCompleteXPReward {909785};     // float: species scan-complete XP
+        inline constexpr REL::ID FireObjectScanned {83019};         // ObjectScannedEvent dispatch
+        inline constexpr REL::ID FloraTypeOrganicKeyword {894885};  // DO global: FloraTypeOrganic BGSKeyword*
+    }  // namespace CpsIds
 
     // === Address-library ids (single source of truth = CommonLibSF RE::ID::…) ===
     // Probe + direct RVA assign (never IDDB for our bindings — avoids REX::FAIL).
@@ -68,7 +95,7 @@ namespace Engine
     X(BSTArrayU32Grow, RE::ID::BSTArray::U32PushGrow.id(), fn_bstarray_grow_t)                                \
     X(ResolveCanonicalForm, RE::ID::ScannableComponent::ResolveCanonicalForm.id(), fn_resolve_canonical_form_t) \
     X(AllFormsMap, RE::ID::TESForm::AllFormsMap.id(), std::uintptr_t*)                                        \
-    X(RefreshStarMapPanelData, RE::ID::StarMap::RefreshPanelData.id(), fn_refresh_starmap_t)
+    X(RefreshStarMapPanelData, RE::ID::StarMap::RefreshPanelData.id(), fn_refresh_starmap_t)                      X(PlayerSingleton, RE::ID::PlayerCharacter::Singleton.id(), void**)                                           X(FindPerkRank, CpsIds::FindPerkRank.id(), fn_find_perk_rank_t)                                               X(AwardXP, CpsIds::AwardXP.id(), fn_award_xp_t)                                                               X(ScanCompleteXPReward, CpsIds::ScanCompleteXPReward.id(), float*)                                            X(FireObjectScanned, CpsIds::FireObjectScanned.id(), fn_fire_object_scanned_t)                                X(FloraTypeOrganicKeyword, CpsIds::FloraTypeOrganicKeyword.id(), RE::TESForm**)
 
 #define CPS_HOOKSITE_IDS(X)                                                            \
     X(ProgressUpdater, RE::ID::BGSPlanet::ProgressUpdater.id())                        \
@@ -144,6 +171,12 @@ namespace Engine
     static_assert(RE::ID::BGSPlanet::ProgressUpdater.id() == 52157ull);
     static_assert(RE::ID::BGSPlanet::ScanLevelWriter.id() == 52173ull);
     static_assert(RE::ID::StarMap::ScanHandler.id() == 94011ull);
+    static_assert(RE::ID::PlayerCharacter::Singleton.id() == 922868ull);
+    static_assert(CpsIds::FindPerkRank.id() == 101224ull);
+    static_assert(CpsIds::AwardXP.id() == 101322ull);
+    static_assert(CpsIds::ScanCompleteXPReward.id() == 909785ull);
+    static_assert(CpsIds::FireObjectScanned.id() == 83019ull);
+    static_assert(CpsIds::FloraTypeOrganicKeyword.id() == 894885ull);
     static_assert(RE::BSGalaxy::kKnowledgeDbOffset == 0x8B0);
     static_assert(RE::BSGalaxy::PlayerKnowledge::kMapOffset == 0x268);
     static_assert(RE::BSGalaxy::PlayerKnowledge::kLookupNotFound == 0xfe0);
@@ -207,6 +240,12 @@ namespace Engine
     constexpr std::uint32_t kUniversalMarkerA    = 0x0023E90Du;
     constexpr std::uint32_t kUniversalMarkerB    = 0x002634BEu;
     constexpr std::size_t   kMaxSpeciesAttrBytes = 0x400;
+    // PerkRankData (ID_101224 result): BGSPerk* @+0x00, u8 rank @+0x08.
+    constexpr std::size_t   kPerkRankDataRankOff = 0x08;
+    // AwardXP reason passed by the vanilla species scan (ID_52158 -> ID_101322).
+    constexpr std::int32_t  kXPReasonScan        = 0xD;
+    // Sanity cap on the per-species scan XP GMST before multiplying (vanilla is a small value).
+    constexpr float         kMaxScanXPPerSpecies = 10000.0f;
 
     std::uintptr_t GetKnowledgeDB()
     {
@@ -641,6 +680,91 @@ namespace Engine
         return true;
     }
 
+    // The player's ranks in the perks the HandScanner catalogs gate markers on (Skill_Botany /
+    // Skill_Zoology in vanilla, read from the catalogs so DLC/Creation edits are picked up). A real
+    // scan evaluates those HasPerk conditions against PlayerRef live; this is the same test (ID_101224
+    // -> PerkRankData, rank byte != 0, exactly Papyrus HasPerk). Returns the runtime FormIDs the
+    // player holds at rank >= 1. Fail-closed: any fault -> the perk counts as NOT held.
+    std::vector<std::uint32_t> GetPlayerGatingPerks()
+    {
+        std::vector<std::uint32_t> held;
+        auto** const playerSlot = PlayerSingleton.get();
+        void* const  player     = playerSlot ? *playerSlot : nullptr;
+        if (!player)
+            return held;
+        for (const auto perkId : Esm::GetCatalogGatingPerks())
+        {
+            auto* const perk = RE::TESForm::LookupByID(perkId);
+            if (!perk || perk->GetFormType() != RE::FormType::kPERK)
+                continue;
+            try
+            {
+                const auto rankData = reinterpret_cast<std::uintptr_t>(FindPerkRank(player, perk));
+                if (rankData != 0 && *reinterpret_cast<const std::uint8_t*>(rankData + kPerkRankDataRankOff) != 0)
+                    held.push_back(perkId);
+            }
+            catch (...)
+            {
+                spdlog::warn("GetPlayerGatingPerks: perk 0x{:08X} lookup faulted -> treated as not held", perkId);
+            }
+        }
+        return held;
+    }
+
+    // Fire the game's own ObjectScannedEvent for one newly fully-scanned species — what a real scan's
+    // ID_52157 does on completion. Its MiscStats sink owns the Flora/Fauna Fully Scanned + Unique
+    // Creatures counters (so we do NOT write them ourselves — no double count). No live ref exists for
+    // a remote/ref-free green, so ref = null (ID_83019 maps it to the invalid handle). Returns false if
+    // the call faulted; the caller then falls back to the direct counter write so stats still land.
+    bool FireObjectScannedEvent(std::uint32_t planetId, std::uint32_t speciesFormId)
+    {
+        try
+        {
+            FireObjectScanned(planetId, 0, nullptr, speciesFormId, kScanPercentComplete, 1);
+            return true;
+        }
+        catch (...)
+        {
+            spdlog::warn("FireObjectScannedEvent: planet 0x{:08X} species 0x{:08X} faulted", planetId, speciesFormId);
+            return false;
+        }
+    }
+
+    // Award the vanilla species scan-complete XP `count` times in one call: ID_101322(PlayerRef,
+    // fScanComplete XP (ID_909785) * count, reason 0xD "Scan", applyPerkMult = true, src = null).
+    // A real scan awards it per species on the not-complete -> complete transition for a creature, or
+    // a plant carrying FloraTypeOrganic; the caller counts exactly those. Guarded; a fault awards nothing.
+    void AwardScanXP(int count)
+    {
+        if (count <= 0)
+            return;
+        const auto* reward     = ScanCompleteXPReward.get();
+        auto** const playerSlot = PlayerSingleton.get();
+        void* const  player     = playerSlot ? *playerSlot : nullptr;
+        if (!reward || !player)
+            return;
+        const float per = *reward;
+        if (!(per > 0.0f) || per > kMaxScanXPPerSpecies)  // NaN / nonsense guard
+            return;
+        try
+        {
+            AwardXP(player, per * static_cast<float>(count), kXPReasonScan, true, nullptr, nullptr, nullptr);
+            spdlog::debug("AwardScanXP: {} species x {} XP", count, per);
+        }
+        catch (...)
+        {
+            spdlog::warn("AwardScanXP: AwardXP faulted ({} species)", count);
+        }
+    }
+
+    // Runtime FormID of the FloraTypeOrganic keyword (DO global ID_894885), 0 if unbound.
+    std::uint32_t FloraTypeOrganicKeywordId()
+    {
+        auto** const slot = FloraTypeOrganicKeyword.get();
+        const auto*  kw   = slot ? *slot : nullptr;
+        return kw ? kw->GetFormID() : 0;
+    }
+
     int MarkEsmSpeciesForPlanet(std::uint32_t planetId, SpeciesKind kind = SpeciesKind::Both)
     {
         const auto& m  = Esm::GetPlanetSpecies();
@@ -648,16 +772,17 @@ namespace Engine
         if (it == m.end())
             return 0;  // barren / resource-only body — no authored flora/fauna
 
-        // Prior scan-state source for the character Statistics: count ONLY species that
-        // transition to fully-scanned now (like a natural scan), so repeated completions
-        // don't double-count. Resolve the knowledge subobj ONCE (issue #9) for both the
+        // Real-scan side effects fire ONLY for species that transition to fully-scanned now (like a
+        // natural scan's prev < required <= new), so repeated completions never re-fire the event,
+        // re-award XP or double-count. Resolve the knowledge subobj ONCE (issue #9) for both the
         // pre-write IsSpeciesScanned reads and the MarkSpeciesScannedForPlanet writes below.
         std::uint8_t* const subobj = [&]() -> std::uint8_t* {
             const auto db = GetKnowledgeDB();
             return db ? ResolvePlanetSubobj(db, planetId) : nullptr;
         }();
+        const std::uint32_t organicKw = FloraTypeOrganicKeywordId();
 
-        int marked = 0, floraNew = 0, faunaNew = 0;
+        int marked = 0, floraNew = 0, faunaNew = 0, xpCount = 0, floraFallback = 0, faunaFallback = 0;
         for (const auto speciesFormId : it->second)
         {
             if (!SpeciesMatchesKind(speciesFormId, kind))
@@ -673,42 +798,47 @@ namespace Engine
             if (MarkSpeciesScannedForPlanet(planetId, key, kDefaultScanDelta, subobj) == 1)
             {
                 ++marked;
-                // Newly fully-scanned -> tally by kind for the Statistics counters, matching a
-                // natural scan (the ID_100393 handler classifies flora vs fauna by form type).
-                if (!wasScanned)
-                {
-                    if (auto* f = RE::TESForm::LookupByID(speciesFormId))
-                    {
-                        const auto ft = f->GetFormType();
-                        if (ft == RE::FormType::kFLOR)
-                            ++floraNew;
-                        else if (ft == RE::FormType::kNPC_)
-                            ++faunaNew;
-                    }
-                }
+                if (wasScanned)
+                    continue;  // already complete before this run -> no event / XP (idempotent)
+                auto* const f = RE::TESForm::LookupByID(speciesFormId);
+                if (!f)
+                    continue;
+                const auto ft = f->GetFormType();
+                if (ft != RE::FormType::kFLOR && ft != RE::FormType::kNPC_)
+                    continue;
+                const bool isFlora = ft == RE::FormType::kFLOR;
+                (isFlora ? floraNew : faunaNew)++;
+                // The game's ObjectScannedEvent (-> Flora/Fauna Fully Scanned, Unique Creatures, script
+                // listeners). Keyed by the species' own form id, the id the event's sinks classify.
+                if (!FireObjectScannedEvent(planetId, speciesFormId))
+                    (isFlora ? floraFallback : faunaFallback)++;
+                // Scan XP: every creature; a plant only when it carries FloraTypeOrganic (ID_52158's test).
+                if (!isFlora || (organicKw != 0 && Esm::SpeciesHasKeyword(speciesFormId, organicKw)))
+                    ++xpCount;
             }
         }
 
-        // Replicate the per-species Data-menu Statistics increments a natural scan makes.
-        // Flora/Fauna Fully Scanned by newly-completed species of each kind; Unique Creatures
-        // Scanned tracks distinct fauna species (one unique creature per species), so += faunaNew.
-        // Null-check the interned-name globals before deref (crash-safety: a missing versionlib
-        // binding must no-op, not fault the player's game).
-        if (floraNew)
+        AwardScanXP(xpCount);
+
+        // Fallback ONLY for species whose event dispatch faulted: write the counters directly so the
+        // Statistics still land (never for a species whose event fired — that would double count).
+        if (floraFallback)
         {
             if (const auto* name = MiscStatNameFloraFullyScanned.get())
-                IncrementMiscStat(*name, floraNew);
+                IncrementMiscStat(*name, floraFallback);
         }
-        if (faunaNew)
+        if (faunaFallback)
         {
             if (const auto* name = MiscStatNameFaunaFullyScanned.get())
-                IncrementMiscStat(*name, faunaNew);
+                IncrementMiscStat(*name, faunaFallback);
             if (const auto* name = MiscStatNameUniqueCreatures.get())
-                IncrementMiscStat(*name, faunaNew);
+                IncrementMiscStat(*name, faunaFallback);
         }
         if (floraNew || faunaNew)
-            spdlog::debug("MarkEsmSpeciesForPlanet: planet 0x{:08X} stats += flora {}, fauna {} (unique {})",
-                          planetId, floraNew, faunaNew, faunaNew);
+            spdlog::debug("MarkEsmSpeciesForPlanet: planet 0x{:08X} newly scanned flora {}, fauna {} -> {} events, "
+                          "{} XP awards, {} stat fallbacks",
+                          planetId, floraNew, faunaNew, floraNew + faunaNew - floraFallback - faunaFallback, xpCount,
+                          floraFallback + faunaFallback);
         return marked;
     }
 
@@ -1966,8 +2096,12 @@ namespace Papyrus
     }
 
     // Production species green step 2 (historical name). Builds slot+0x08 marker arrays from
-    // Esm::GetSpeciesMarkers (+ actor markers), with slot-recover, idempotent skip, and universal
-    // fallback. Call after TestDirectGreen so +0x21 and +0x08 land on the same key. Returns slots built.
+    // Esm::GetSpeciesMarkers + actor markers + the PERK-GATED markers the player's perks unlock (what a
+    // real hand scan evaluates against PlayerRef — HandScannerAnyDomesticate 0x002634BD here is what the
+    // outpost Greenhouse / Animal Husbandry lists test). APPEND-ONLY: a slot that already holds markers
+    // keeps them and gains only the missing ones, so re-running a completion on a planet an older version
+    // completed (no perk markers) upgrades it in place. Written under the canonical key AND, where it
+    // differs, the raw species FormID key. Call after TestDirectGreen. Returns slots changed.
     // `kind`: 0=both, 1=flora, 2=fauna (Papyrus contract — see Engine::SpeciesKind).
     std::int32_t TestBuildArray(std::monostate, RE::TESForm* planetForm, std::int32_t kind)
     {
@@ -1985,22 +2119,74 @@ namespace Papyrus
         }
         const auto base    = reinterpret_cast<std::uintptr_t>(subobj);
         const auto hashmap = base + Engine::kSpeciesHashmapOff;
-        auto       hashEnd = *reinterpret_cast<std::uint64_t*>(base + Engine::kSpeciesHashEndOff);   // re-read after a slot recreate
-        auto       slots   = *reinterpret_cast<std::uintptr_t*>(base + Engine::kSpeciesSlotsPtrOff);  // (a recreate can grow/rehash the map)
         const auto& m  = Esm::GetPlanetSpecies();
         const auto  it = m.find(planetId);
         if (it == m.end())
             return 0;
 
         const auto speciesKind = Engine::ToSpeciesKind(kind);
+        // The player's gating-perk ranks, read ONCE per planet (same test a live scan makes on PlayerRef).
+        const auto playerPerks = Engine::GetPlayerGatingPerks();
 
-        // Marker source: Esm::GetSpeciesMarkers — the per-species slot+0x08 set derived PURELY from
-        // Starfield.esm (no game, no visiting, no live instance), so fauna greens remotely. Fauna resolves
-        // its temperament X via NPC_->OBTS->temperament OMOD->NKEY->FLST 0x00160C97; flora gets a 4-marker
-        // skeleton with per-species reproduction (PRPS) + the >=3-biome 5th marker. Unknown forms come back
-        // empty -> left blue. A species is recovered (not left silently blue) when its slot doesn't resolve
-        // or the derivation returns nothing; each per-species outcome logs at INFO.
-        int built = 0, slotMiss = 0, fallbackUsed = 0, alreadyComplete = 0;
+        // Resolve (re-creating via the engine path if missing) the slot for `key`; 0 if unresolved.
+        // Slots/hashEnd are re-read every time: a recreate can grow/rehash the map (the engine moves
+        // entries, so earlier slots' data survives; each key re-resolves its own slot -> no stale write).
+        const auto resolveSlot = [&](std::uint32_t key) -> std::uintptr_t {
+            for (int attempt = 0; attempt < 2; ++attempt)
+            {
+                const auto hashEnd = *reinterpret_cast<std::uint64_t*>(base + Engine::kSpeciesHashEndOff);
+                const auto slots   = *reinterpret_cast<std::uintptr_t*>(base + Engine::kSpeciesSlotsPtrOff);
+                const auto idx     = Engine::HashSpeciesSlot(hashmap, &key);
+                if (idx != hashEnd && slots)
+                    return slots + idx * Engine::kSpeciesSlotStride;
+                if (attempt == 0)  // missing -> create via the SAME engine path (no hand allocator poke)
+                    Engine::MarkSpeciesScannedForPlanet(planetId, key, Engine::kDefaultScanDelta, subobj);
+            }
+            return 0;
+        };
+
+        enum class Write { kNone, kBuilt, kAppended };
+        // Append every marker in `markers` the slot does not already hold (engine grow path). A slot
+        // whose array header is malformed is reset first (the only case we touch the header).
+        const auto writeSlot = [&](std::uintptr_t slotAddr, const std::vector<std::uint32_t>& markers,
+                                   std::size_t& added) -> Write {
+            added               = 0;
+            const auto arrBegin = *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrBeginOff);
+            const auto arrEnd   = *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrEndOff);
+            const bool empty    = arrBegin == 0 || arrEnd == arrBegin;
+            const bool valid    = (arrBegin == 0 && arrEnd == 0) ||
+                               (arrBegin != 0 && arrEnd >= arrBegin && (arrEnd - arrBegin) <= Engine::kMaxSpeciesAttrBytes &&
+                                ((arrEnd - arrBegin) % 4) == 0);
+            std::vector<std::uint32_t> have;
+            if (!valid)
+            {
+                *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrBeginOff) = 0;
+                *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrEndOff)   = 0;
+                *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrCapOff)   = 0;
+            }
+            else if (!empty)
+            {
+                const auto* p = reinterpret_cast<const std::uint32_t*>(arrBegin);
+                have.assign(p, p + (arrEnd - arrBegin) / 4);
+            }
+            for (const auto id : markers)
+            {
+                if (std::find(have.begin(), have.end(), id) != have.end())
+                    continue;
+                Engine::PushSpeciesAttr(slotAddr, id);
+                have.push_back(id);
+                ++added;
+            }
+            if (added == 0)
+                return Write::kNone;
+            return (empty || !valid) ? Write::kBuilt : Write::kAppended;
+        };
+
+        // Marker source: Esm::GetSpeciesMarkers — the per-species slot+0x08 set derived PURELY from the
+        // loaded plugin files (no game, no visiting, no live instance), so fauna greens remotely. A species
+        // is recovered (not left silently blue) when its slot doesn't resolve or the derivation returns
+        // nothing; each per-species outcome logs.
+        int built = 0, appended = 0, slotMiss = 0, fallbackUsed = 0, alreadyComplete = 0, perkSpecies = 0;
         for (const auto sf : it->second)
         {
             if (!Engine::SpeciesMatchesKind(sf, speciesKind))
@@ -2013,29 +2199,11 @@ namespace Papyrus
             std::uint32_t key = Engine::CanonicalFormId(form);
             if (key == 0)
                 key = sf;
-            auto idx = Engine::HashSpeciesSlot(hashmap, &key);
-            if (idx == hashEnd || !slots)
-            {
-                // (a) Slot missing — TestDirectGreen's create for this key did not land, or the map moved.
-                // Re-create it via the SAME engine path (no hand allocator poke), then re-read the possibly
-                // grown/rehashed slots/hashEnd and re-resolve. Earlier slots' data survives a rehash (the
-                // engine moves entries), and each species re-resolves its own slot, so no stale write.
-                Engine::MarkSpeciesScannedForPlanet(planetId, key, Engine::kDefaultScanDelta, subobj);
-                hashEnd = *reinterpret_cast<std::uint64_t*>(base + Engine::kSpeciesHashEndOff);
-                slots   = *reinterpret_cast<std::uintptr_t*>(base + Engine::kSpeciesSlotsPtrOff);
-                idx     = Engine::HashSpeciesSlot(hashmap, &key);
-                if (idx == hashEnd || !slots)
-                {
-                    ++slotMiss;
-                    spdlog::info("TestBuildArray: species 0x{:08X} key 0x{:08X} SLOT-MISS (unresolved after recreate) -> left blue", sf, key);
-                    continue;
-                }
-            }
-            const auto slotAddr = slots + idx * Engine::kSpeciesSlotStride;
 
             // Compute the FULL expected marker set for this species FIRST (before touching the slot).
-            std::vector<std::uint32_t> markers    = Esm::GetSpeciesMarkers(sf, planetId);
-            const auto                 actorMark  = Esm::GetSpeciesActorMarkers(sf);
+            std::vector<std::uint32_t> markers   = Esm::GetSpeciesMarkers(sf, planetId);
+            const auto                 actorMark = Esm::GetSpeciesActorMarkers(sf);
+            const auto                 perkMark  = Esm::GetSpeciesPerkMarkers(sf, playerPerks, planetId);
             markers.insert(markers.end(), actorMark.begin(), actorMark.end());
             if (markers.empty())
             {
@@ -2046,45 +2214,62 @@ namespace Papyrus
                 ++fallbackUsed;
                 spdlog::info("TestBuildArray: species 0x{:08X} had NO esm-derived markers -> FALLBACK universal set (would have been blue)", sf);
             }
+            for (const auto id : perkMark)
+                if (std::find(markers.begin(), markers.end(), id) == markers.end())
+                    markers.push_back(id);
+            if (!perkMark.empty())
+                ++perkSpecies;
 
-            // IDEMPOTENT GREEN: if this slot is ALREADY complete — scan-flag set AND its marker array
-            // already holds the full expected marker count — leave it untouched. Re-writing a
-            // complete species is the clobber source: the clear below momentarily EMPTIES the array, and on a
-            // loaded creature the engine can reconcile a marker away (e.g. Abilities) in that window ->
-            // green flips to blue. So only (re)build species that are MISSING or INCOMPLETE; never re-touch
-            // one that is already correct. (Pairs with skipping DiscoverPlanetEntry on the current planet.)
-            const auto flagByte = *reinterpret_cast<std::uint8_t*>(slotAddr + Engine::kSpeciesSlotScanFlagOff);
-            const auto arrBegin = *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrBeginOff);
-            const auto arrEnd   = *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrEndOff);
-            const std::size_t curCount =
-                (arrBegin != 0 && arrEnd > arrBegin && (arrEnd - arrBegin) <= Engine::kMaxSpeciesAttrBytes)
-                    ? (arrEnd - arrBegin) / 4
-                    : 0;
-            if (flagByte != 0 && curCount == markers.size())
+            // Canonical key (the outline) first, then the raw species FormID key when it differs (the id
+            // a scanned form's own formID resolves to — what the outpost unlock test ID_83042 looks up).
+            const std::uint32_t keys[2] = {key, sf};
+            const int           nKeys   = (sf != key) ? 2 : 1;
+            Write               result  = Write::kNone;
+            bool                anySlot = false;
+            for (int k = 0; k < nKeys; ++k)
             {
-                ++alreadyComplete;
-                continue;  // already green with the full set — do NOT re-write it
+                const auto slotAddr = resolveSlot(keys[k]);
+                if (!slotAddr)
+                {
+                    spdlog::info("TestBuildArray: species 0x{:08X} key 0x{:08X} SLOT-MISS (unresolved after recreate){}",
+                                 sf, keys[k], k == 0 ? " -> left blue" : "");
+                    continue;
+                }
+                anySlot = true;
+                // IDEMPOTENT: never clear a slot that already holds markers — re-writing a complete species
+                // was the clobber source (an emptied array on a loaded creature can be reconciled away).
+                // Only the MISSING markers are appended; a fully-populated slot is left untouched.
+                std::size_t added = 0;
+                const auto  w     = writeSlot(slotAddr, markers, added);
+                if (w == Write::kBuilt)
+                    result = Write::kBuilt;
+                else if (w == Write::kAppended && result == Write::kNone)
+                    result = Write::kAppended;
+                if (added)
+                    spdlog::debug("TestBuildArray: 0x{:08X} key 0x{:08X} +{} of {} markers ({} actor, {} perk)",
+                                  sf, keys[k], added, markers.size(), actorMark.size(), perkMark.size());
             }
-
-            // Missing/incomplete -> clear the (stale/partial) marker array and write the full set cleanly.
-            *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrBeginOff) = 0;
-            *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrEndOff)   = 0;
-            *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrCapOff)   = 0;
-            for (const auto id : markers)
-                Engine::PushSpeciesAttr(slotAddr, id);
-            spdlog::debug("TestBuildArray: 0x{:08X} {} markers ({} actor) (first=0x{:08X})",
-                         sf, markers.size(), actorMark.size(), markers[0]);
-            ++built;
+            if (!anySlot)
+                ++slotMiss;
+            else if (result == Write::kBuilt)
+                ++built;
+            else if (result == Write::kAppended)
+                ++appended;
+            else
+                ++alreadyComplete;
         }
-        spdlog::info("TestBuildArray: planet 0x{:08X} kind={} -> {} (re)built, {} already-complete (skipped), {} slot-miss, {} marker-fallback",
-                     planetId, static_cast<std::int32_t>(speciesKind), built, alreadyComplete, slotMiss, fallbackUsed);
+        spdlog::info("TestBuildArray: planet 0x{:08X} kind={} -> {} built, {} upgraded (markers appended), {} already-complete, "
+                     "{} slot-miss, {} marker-fallback, {} with perk markers ({} gating perks held)",
+                     planetId, static_cast<std::int32_t>(speciesKind), built, appended, alreadyComplete, slotMiss,
+                     fallbackUsed, perkSpecies, playerPerks.size());
         // Fire the survey recompute (ID_97853) now the planet's +0x21/+0x08 state is written, so its
-        // survey %, the star map and the Survey Data slate update — but ONLY if we actually (re)built a
-        // slot this call. When nothing changed (all species already green, built == 0), re-firing the
-        // complete event would inflate the game's Planets Fully Surveyed stat (it is not deduped).
+        // survey %, the star map and the Survey Data slate update — but ONLY if a slot was built from
+        // empty this call (a species newly greened). An append-only upgrade of an already-green species
+        // changes no survey state, and re-firing the complete event would inflate the game's Planets
+        // Fully Surveyed stat (it is not deduped).
         if (built > 0)
             Engine::NotifySurveyProgress(planetId);
-        return built;
+        return built + appended;
     }
 
     // Queue a deferred CompleteSurvey dispatch. The scan-hook path calls this
