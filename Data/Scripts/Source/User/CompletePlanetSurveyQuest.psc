@@ -168,6 +168,26 @@ Function CompletePlanet(string asCategories) global
     CompletePlanetSurveyNative.EndRun(gen, "CompletePlanet")
 EndFunction
 
+; DIAGNOSTIC (read-only, writes nothing): for the planet you're standing on, logs every species' knowledge
+; slot under its raw and canonical ids + the engine's own outpost Greenhouse / Animal Husbandry gate
+; (HandScannerAnyDomesticate in slot+0x08) to the SFSE log. Takes the run gate like every command.
+;   cgf "CompletePlanetSurveyQuest.DiagOutpost"
+Function DiagOutpost() global
+    int gen = CompletePlanetSurveyNative.TryBeginRun("DiagOutpost")
+    If gen == 0
+        Debug.Notification("A survey is already running. Wait for it to finish.")
+        Return
+    EndIf
+    Planet currentPlanet = Game.GetPlayer().GetCurrentPlanet()
+    If currentPlanet == None
+        Debug.Notification("Stand on a planet first.")
+    Else
+        int n = CompletePlanetSurveyNative.DiagOutpostMarkers(currentPlanet as Form, gen)
+        Debug.Notification("DiagOutpost: " + n + " species pass the outpost gate (details in the SFSE log)")
+    EndIf
+    CompletePlanetSurveyNative.EndRun(gen, "DiagOutpost")
+EndFunction
+
 ; The actual on-surface completion body (issue #13: extracted so _AutoCompleteCurrentPlanet — the
 ; hand-scanner auto-complete dispatch target — can run it under ITS OWN gate acquisition, without a
 ; nested TryBeginRun that would immediately reject itself; the gate is one process-wide flag, not

@@ -57,6 +57,19 @@ namespace Engine
     // (Flora/Fauna Fully Scanned, Unique Creatures), BGSPlanetContentManager, script registrations.
     // A null ref becomes the invalid handle (ID_944496); the vanilla temp-ref path (ID_52160) calls it
     // as (planet, biome, ref, formId, 100, 1) — we pass the same constants.
+    // ID_83042: HasMarker(knowledgeDb, args*) — the outpost Greenhouse / Animal Husbandry candidate gate
+    // (ID_74417 / ID_74364): looks up slot(planet, speciesId) and writes *args.out = (slot+0x08 contains
+    // marker). Takes the db's own lock/refcount (+0x238). Read-only; used by the DiagOutpost diagnostic.
+    struct HasMarkerArgs
+    {
+        std::uint32_t planetId;
+        std::uint32_t speciesId;
+        std::uint32_t markerId;
+        std::uint32_t pad;
+        bool*         out;
+    };
+    static_assert(offsetof(HasMarkerArgs, out) == 0x10);
+    using fn_has_marker_t = void (*)(std::uintptr_t knowledgeDb, HasMarkerArgs* args);
     using fn_fire_object_scanned_t = void (*)(std::uint32_t planetId, std::uint32_t biomeId, void* ref,
                                               std::uint32_t formId, std::uint8_t pct, std::uint8_t newly);
 
@@ -70,6 +83,7 @@ namespace Engine
         inline constexpr REL::ID ScanCompleteXPReward {909785};     // float: species scan-complete XP
         inline constexpr REL::ID FireObjectScanned {83019};         // ObjectScannedEvent dispatch
         inline constexpr REL::ID FloraTypeOrganicKeyword {894885};  // DO global: FloraTypeOrganic BGSKeyword*
+        inline constexpr REL::ID HasMarker {83042};                 // outpost domesticate gate (diagnostic only)
     }  // namespace CpsIds
 
     // === Address-library ids (single source of truth = CommonLibSF RE::ID::…) ===
@@ -95,7 +109,8 @@ namespace Engine
     X(BSTArrayU32Grow, RE::ID::BSTArray::U32PushGrow.id(), fn_bstarray_grow_t)                                \
     X(ResolveCanonicalForm, RE::ID::ScannableComponent::ResolveCanonicalForm.id(), fn_resolve_canonical_form_t) \
     X(AllFormsMap, RE::ID::TESForm::AllFormsMap.id(), std::uintptr_t*)                                        \
-    X(RefreshStarMapPanelData, RE::ID::StarMap::RefreshPanelData.id(), fn_refresh_starmap_t)                      X(PlayerSingleton, RE::ID::PlayerCharacter::Singleton.id(), void**)                                           X(FindPerkRank, CpsIds::FindPerkRank.id(), fn_find_perk_rank_t)                                               X(AwardXP, CpsIds::AwardXP.id(), fn_award_xp_t)                                                               X(ScanCompleteXPReward, CpsIds::ScanCompleteXPReward.id(), float*)                                            X(FireObjectScanned, CpsIds::FireObjectScanned.id(), fn_fire_object_scanned_t)                                X(FloraTypeOrganicKeyword, CpsIds::FloraTypeOrganicKeyword.id(), RE::TESForm**)
+    X(RefreshStarMapPanelData, RE::ID::StarMap::RefreshPanelData.id(), fn_refresh_starmap_t)                      X(PlayerSingleton, RE::ID::PlayerCharacter::Singleton.id(), void**)                                           X(FindPerkRank, CpsIds::FindPerkRank.id(), fn_find_perk_rank_t)                                               X(AwardXP, CpsIds::AwardXP.id(), fn_award_xp_t)                                                               X(ScanCompleteXPReward, CpsIds::ScanCompleteXPReward.id(), float*)                                            X(FireObjectScanned, CpsIds::FireObjectScanned.id(), fn_fire_object_scanned_t)                                X(FloraTypeOrganicKeyword, CpsIds::FloraTypeOrganicKeyword.id(), RE::TESForm**)                          \
+    X(HasMarkerFn, CpsIds::HasMarker.id(), fn_has_marker_t)
 
 #define CPS_HOOKSITE_IDS(X)                                                            \
     X(ProgressUpdater, RE::ID::BGSPlanet::ProgressUpdater.id())                        \
@@ -177,6 +192,7 @@ namespace Engine
     static_assert(CpsIds::ScanCompleteXPReward.id() == 909785ull);
     static_assert(CpsIds::FireObjectScanned.id() == 83019ull);
     static_assert(CpsIds::FloraTypeOrganicKeyword.id() == 894885ull);
+    static_assert(CpsIds::HasMarker.id() == 83042ull);
     static_assert(RE::BSGalaxy::kKnowledgeDbOffset == 0x8B0);
     static_assert(RE::BSGalaxy::PlayerKnowledge::kMapOffset == 0x268);
     static_assert(RE::BSGalaxy::PlayerKnowledge::kLookupNotFound == 0xfe0);
@@ -2272,6 +2288,125 @@ namespace Papyrus
         return built + appended;
     }
 
+    // DIAGNOSTIC (read-only): why is the outpost Greenhouse / Animal Husbandry list empty? For every
+    // authored species on `planetForm`, log — under BOTH the raw species FormID (the id the outpost
+    // candidate loop ID_74417/ID_74364 passes) and the canonical id (the one the green path keys on):
+    // whether a knowledge slot exists, its +0x21 flag / +0x20 percent, its +0x08 marker array, our own
+    // "contains HandScannerAnyDomesticate 0x002634BD" read, AND the engine's own ID_83042 answer.
+    // Also logs the player's gating perks + what GetSpeciesPerkMarkers would add. Gated by the run
+    // generation (fail-closed for direct cgf). Returns the number of species the ENGINE gate accepts
+    // under the raw id (what the outpost list would offer), or -1 on bad input / refused.
+    std::int32_t DiagOutpostMarkers(std::monostate, RE::TESForm* planetForm, std::int32_t generation)
+    {
+        const bool gateHeld = [&] {
+            std::lock_guard lock(Engine::g_runGateMtx);
+            return Engine::g_runActive && generation == Engine::g_runGeneration;
+        }();
+        if (!gateHeld)
+        {
+            spdlog::warn("DiagOutpost: refused — caller does not hold the current run gate");
+            return -1;
+        }
+        if (!planetForm)
+            return -1;
+        const auto planetId = Engine::ReadPlanetId(planetForm);
+        const auto db       = Engine::GetKnowledgeDB();
+        if (!planetId || !db)
+            return -1;
+        const auto subobj = Engine::ResolvePlanetSubobj(db, planetId);
+        spdlog::info("DiagOutpost: planet form 0x{:08X} knowledgeId 0x{:08X} entry={}", planetForm->GetFormID(), planetId,
+                     subobj ? "yes" : "NO");
+        const auto perks = Engine::GetPlayerGatingPerks();
+        std::string perkStr;
+        for (const auto pk : perks)
+            perkStr += std::format(" 0x{:08X}", pk);
+        spdlog::info("DiagOutpost: player gating perks held:{}", perkStr.empty() ? " none" : perkStr);
+
+        const auto& m  = Esm::GetPlanetSpecies();
+        const auto  it = m.find(planetId);
+        if (it == m.end())
+        {
+            spdlog::info("DiagOutpost: planet 0x{:08X} has no authored species", planetId);
+            return 0;
+        }
+
+        constexpr std::uint32_t kDomesticate = 0x002634BDu;
+        // One knowledge slot's state (pure reads, bounded).
+        const auto describeSlot = [&](std::uint32_t key, bool& mirrorHas) -> std::string {
+            mirrorHas = false;
+            if (!subobj)
+                return "no-entry";
+            const auto base    = reinterpret_cast<std::uintptr_t>(subobj);
+            const auto hashEnd = *reinterpret_cast<std::uint64_t*>(base + Engine::kSpeciesHashEndOff);
+            const auto slots   = *reinterpret_cast<std::uintptr_t*>(base + Engine::kSpeciesSlotsPtrOff);
+            const auto idx     = Engine::HashSpeciesSlot(base + Engine::kSpeciesHashmapOff, &key);
+            if (idx == hashEnd || !slots)
+                return "NO-SLOT";
+            const auto slot  = slots + idx * Engine::kSpeciesSlotStride;
+            const auto flag  = *reinterpret_cast<std::uint8_t*>(slot + Engine::kSpeciesSlotScanFlagOff);
+            const auto pct   = *reinterpret_cast<std::uint8_t*>(slot + Engine::kSpeciesSlotPercentOff);
+            const auto begin = *reinterpret_cast<std::uintptr_t*>(slot + Engine::kSpeciesSlotArrBeginOff);
+            const auto end   = *reinterpret_cast<std::uintptr_t*>(slot + Engine::kSpeciesSlotArrEndOff);
+            std::string arr;
+            if (begin && end > begin && (end - begin) <= Engine::kMaxSpeciesAttrBytes)
+            {
+                for (auto p = reinterpret_cast<const std::uint32_t*>(begin); p != reinterpret_cast<const std::uint32_t*>(end); ++p)
+                {
+                    arr += std::format(" {:08X}", *p);
+                    mirrorHas |= (*p == kDomesticate);
+                }
+            }
+            else if (begin || end)
+                arr = " <malformed header>";
+            return std::format("flag={} pct={} markers=[{} ]", flag, pct, arr);
+        };
+        const auto engineHas = [&](std::uint32_t key) -> int {
+            bool out = false;
+            try
+            {
+                Engine::HasMarkerArgs args {planetId, key, kDomesticate, 0, &out};
+                Engine::HasMarkerFn(db, &args);
+                return out ? 1 : 0;
+            }
+            catch (...)
+            {
+                return -1;
+            }
+        };
+
+        int acceptedRaw = 0, remapped = 0;
+        for (const auto sf : it->second)
+        {
+            auto* const form = RE::TESForm::LookupByID(sf);
+            const char* kind = !form ? "?" : form->GetFormType() == RE::FormType::kFLOR ? "FLOR" :
+                                             form->GetFormType() == RE::FormType::kNPC_ ? "NPC_" : "other";
+            std::uint32_t canon = Engine::CanonicalFormId(form);
+            const bool    differs = canon != 0 && canon != sf;
+            remapped += differs;
+            std::string want;
+            for (const auto id : Esm::GetSpeciesPerkMarkers(sf, perks, planetId))
+                want += std::format(" {:08X}", id);
+            bool       rawMirror = false, canonMirror = false;
+            const auto rawSlot   = describeSlot(sf, rawMirror);
+            const int  rawEngine = engineHas(sf);
+            acceptedRaw += (rawEngine == 1);
+            spdlog::info("DiagOutpost: {} 0x{:08X} canon=0x{:08X}{} perkMarkersExpected=[{} ]", kind, sf, canon,
+                         differs ? " (DIFFERS)" : "", want);
+            spdlog::info("DiagOutpost:    raw   key 0x{:08X}: engineHasDomesticate={} mirror={} {}", sf, rawEngine,
+                         rawMirror, rawSlot);
+            if (differs)
+            {
+                const auto canonSlot   = describeSlot(canon, canonMirror);
+                const int  canonEngine = engineHas(canon);
+                spdlog::info("DiagOutpost:    canon key 0x{:08X}: engineHasDomesticate={} mirror={} {}", canon,
+                             canonEngine, canonMirror, canonSlot);
+            }
+        }
+        spdlog::info("DiagOutpost: planet 0x{:08X}: {} species, {} with canon != raw, {} pass the outpost gate under the raw id",
+                     planetId, it->second.size(), remapped, acceptedRaw);
+        return acceptedRaw;
+    }
+
     // Queue a deferred CompleteSurvey dispatch. The scan-hook path calls this
     // instead of running CompleteSurvey immediately, so PlaceAtMe doesn't race
     // with the active scanner UI. The poller picks up the flag, waits until
@@ -2946,6 +3081,10 @@ namespace Papyrus
             std::optional<bool> {true}, false);
 
         ivm->BindNativeMethod(
+            "CompletePlanetSurveyNative"sv, "DiagOutpostMarkers"sv, CPS_GUARDED(DiagOutpostMarkers),
+            std::optional<bool> {true}, false);
+
+        ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "MarkResourcesForPlanet"sv, CPS_GUARDED(MarkResourcesForPlanet),
             std::optional<bool> {true}, false);
 
@@ -3059,7 +3198,7 @@ namespace Papyrus
             "CompletePlanetSurveyNative"sv, "GetSweepNotAttemptedCount"sv, CPS_GUARDED(GetSweepNotAttemptedCount),
             std::optional<bool> {true}, false);
 
-        spdlog::info("Bound Papyrus natives: DebugLog, DebugLogError, IsDebugBuild, MarkTraitKnownForPlanet, TestDirectGreen, TestBuildArray, "
+        spdlog::info("Bound Papyrus natives: DebugLog, DebugLogError, IsDebugBuild, MarkTraitKnownForPlanet, TestDirectGreen, TestBuildArray, DiagOutpostMarkers, "
                      "MarkResourcesForPlanet, DiscoverPlanetEntry, EnumerateLifePlanets, GetLifePlanetFormIdAt, "
                      "EnumerateBarrenPlanets, GetBarrenPlanetFormIdAt, EnumerateSystemPlanets, GetSystemPlanetFormIdAt, "
                      "CategoryEnabled, CategoriesValid, QueueCompleteSurvey, CancelPendingAutoComplete, "
