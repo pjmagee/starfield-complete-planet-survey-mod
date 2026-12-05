@@ -251,6 +251,30 @@ Function _NudgeScanCreatureQuests() global
     _NudgeScanCreatureQuest(0x001B2D89, "RQ_OE_Scan_01")
 EndFunction
 
+; STATISTICS EVIDENCE. The character-sheet counters a completion can move, read before and after so
+; the SFSE log shows the exact change (nobody has to note numbers down in the Statistics menu). The
+; game's own handlers update them while the natives run, so the "after" read is taken once the step
+; has returned. Order: Planets Fully Surveyed, Planets Scanned, Flora Fully Scanned, Fauna Fully
+; Scanned, Unique Creatures Scanned.
+int[] Function _StatsSnapshot() global
+    int[] stats = new int[5]
+    stats[0] = Game.QueryStat("Planets Fully Surveyed")
+    stats[1] = Game.QueryStat("Planets Scanned")
+    stats[2] = Game.QueryStat("Flora Fully Scanned")
+    stats[3] = Game.QueryStat("Fauna Fully Scanned")
+    stats[4] = Game.QueryStat("Unique Creatures Scanned")
+    Return stats
+EndFunction
+
+string Function _StatDelta(string asName, int aiBefore, int aiAfter) global
+    Return asName + " " + aiBefore + " -> " + aiAfter + " (+" + (aiAfter - aiBefore) + ")"
+EndFunction
+
+Function _LogStatsDelta(string asTag, int[] akBefore) global
+    int[] now = _StatsSnapshot()
+    CompletePlanetSurveyNative.DebugLog("Stats[" + asTag + "]: " + _StatDelta("Planets Fully Surveyed", akBefore[0], now[0]) + ", " + _StatDelta("Planets Scanned", akBefore[1], now[1]) + ", " + _StatDelta("Flora Fully Scanned", akBefore[2], now[2]) + ", " + _StatDelta("Fauna Fully Scanned", akBefore[3], now[3]) + ", " + _StatDelta("Unique Creatures Scanned", akBefore[4], now[4]))
+EndFunction
+
 ; Green a planet's flora/fauna REF-FREE (no spawning) — the standard species-completion path for every
 ; command. Writes the scan-flag (+0x21 / survey %) for every authored species, then builds the slot+0x08
 ; attribute-marker catalogue (genetics / reproduction / temperament / abilities, all derived from
@@ -374,6 +398,7 @@ float Function _CompletePlanetForm(Planet akPlanet, string asCategories, bool ab
     bool doTraits    = CompletePlanetSurveyNative.CategoryEnabled(asCategories, "traits")
     bool doSpecies   = _WantsSpecies(asCategories)
     Form planetForm  = akPlanet as Form
+    int[] statsBefore = _StatsSnapshot()   ; Statistics evidence for the log (see _LogStatsDelta)
 
     ; Resources + species need the knowledge entry to exist (ResolvePlanetSubobj is a pure lookup) —
     ; discover it ref-free first so those writes land on a never-visited world. Traits are self-sufficient.
@@ -408,6 +433,7 @@ float Function _CompletePlanetForm(Planet akPlanet, string asCategories, bool ab
     float surveyAfter = akPlanet.GetSurveyPercent()
     CompletePlanetSurveyNative.DebugLog("_CompletePlanetForm[" + asCategories + "]: traits=" + traitCount + " resources=" + resourceCount + " species=" + speciesCount + " survey=" + (surveyAfter * 100) as int + "%")
     _ReconcilePlanetsScanned()   ; surveying this world implies it was scanned -> keep Planets Scanned >= Fully Surveyed
+    _LogStatsDelta(akPlanet + " " + asCategories, statsBefore)
     Return surveyAfter
 EndFunction
 
@@ -640,6 +666,7 @@ int Function _CompleteBarrenPlanetsCore(string asCategories, bool abShowResult, 
     If _RefuseRemoteAtMissionTarget(missionTargets, "CompleteBarrenPlanets")
         Return 0
     EndIf
+    int[] statsBefore = _StatsSnapshot()   ; Statistics evidence for the log (see _LogStatsDelta)
     CompletePlanetSurveyNative.ClearExcludedPlanets()
     int mt = 0
     While mt < missionTargets.Length
@@ -824,6 +851,7 @@ int Function _CompleteBarrenPlanetsCore(string asCategories, bool abShowResult, 
     ; resources sweep ran), barrenEnumerated = the galaxy-absolute barren list the trait pass walked
     ; (0 when no trait pass ran), newlyAt100 = this run's completion metric (see WORK vs METRICS above).
     CompletePlanetSurveyNative.DebugLog("Sweep result: sweepCompleted=" + n + " barrenEnumerated=" + barrenEnumerated + " newlyAt100=" + fullyComplete + " traitsMarked=" + traitsMarked + " (each: game SetTraitKnown + trait XP + SQ_PlanetTraitDiscovered event) stragglersUnresolved=" + failedCount + " notAttempted=" + notAttempted + " surveyMissionTargetsExcluded=" + missionTargets.Length)
+    _LogStatsDelta("CompleteBarrenPlanets " + asCategories, statsBefore)
     If missionTargets.Length > 0 && abShowResult
         Debug.Notification("Skipped " + missionTargets.Length + " survey mission target(s). Finish those on the planet.")
     EndIf
@@ -925,6 +953,7 @@ int Function _CompleteLifePlanetsCore(string asCategories, bool abShowResult, in
     EndIf
     int missionSkipped = 0
     int traitsMarked = 0
+    int[] statsBefore = _StatsSnapshot()   ; Statistics evidence for the log (see _LogStatsDelta)
 
     float t0 = Utility.GetCurrentRealTime()
     int worlds  = 0
@@ -1014,6 +1043,7 @@ int Function _CompleteLifePlanetsCore(string asCategories, bool abShowResult, in
     ; pillars resolve on arrival/re-entry via the game's own CheckForScanTargetUpdate (the trait is known).
     float secs = Utility.GetCurrentRealTime() - t0
     CompletePlanetSurveyNative.DebugLog("CompleteLifePlanets[" + asCategories + "]: " + worlds + " life worlds, " + greened + " greened, " + traitsMarked + " traits discovered (each: game SetTraitKnown + trait XP + SQ_PlanetTraitDiscovered event), " + missionSkipped + " survey-mission targets skipped, in " + secs + "s")
+    _LogStatsDelta("CompleteLifePlanets " + asCategories, statsBefore)
     If missionSkipped > 0 && abShowResult
         Debug.Notification("Skipped " + missionSkipped + " survey mission target(s). Finish those on the planet.")
     EndIf
@@ -1304,7 +1334,7 @@ int Function MarkTraits(Planet akPlanet, Keyword[] traitKeywords, bool abLog = t
         Game.RewardPlayerXP(xpTotal)
     EndIf
     If abLog && marked > 0
-        CompletePlanetSurveyNative.DebugLog("Traits[" + akPlanet + "]: " + marked + " newly discovered via the game's SetTraitKnown (" + fallbacks + " needed the native fallback), " + eventsSent + " SQ_PlanetTraitDiscovered eventsSent sent, " + xpTotal + " trait XP awarded")
+        CompletePlanetSurveyNative.DebugLog("Traits[" + akPlanet + "]: " + marked + " newly discovered via the game's SetTraitKnown (" + fallbacks + " needed the native fallback), " + eventsSent + " SQ_PlanetTraitDiscovered events sent, " + xpTotal + " trait XP awarded")
     EndIf
     Return marked
 EndFunction
