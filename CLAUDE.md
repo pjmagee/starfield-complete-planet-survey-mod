@@ -57,7 +57,7 @@ CHANGELOG.md** — don't hardcode them in docs (they go stale; the README carrie
 - `Data/Scripts/Source/User/CompletePlanetSurveyQuest.psc` — the console commands.
 - `Data/Scripts/Source/User/CompletePlanetSurveyNative.psc` — `native` decls for the C++ functions.
 - `Data/CompletePlanetSurvey.esm` — the Settings toggles (Hand Scanner `0x80C`, Orbital Scanner
-  `0x80D`), authored in Creation Kit (CK can't edit a master in place). NEW GPOF toggles can instead
+  `0x80D`, Instant Scan `0x80E` — binary-spliced like 0x80D), authored in Creation Kit (CK can't edit a master in place). NEW GPOF toggles can instead
   be ADDED by Python binary surgery on the master: clone an existing GPOF record, append its FormID to
   the GPOG `GOGL` list, and fix every GRUP size + the HEDR record count (how the Orbital Scanner toggle
   was added). Papyrus keys on the FormID, so NNAM/DNAM (name/description) are safe display-only edits.

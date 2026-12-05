@@ -145,11 +145,13 @@ achievements off for that save unless you run an Achievement Enabler mod.
 
 ## Optional settings
 
-Two toggles under Settings > Gameplay, both off by default:
+Three toggles under Settings > Gameplay, all off by default:
 
 - **Hand Scanner** — scanning any single plant or creature on foot finishes that whole world for you.
 - **Orbital Scanner** — scanning a planet or moon on the star map finishes that world, and the info
   panel updates to 100% on the spot.
+- **Instant Scan** — one hand scan fully completes a plant or creature instead of several. Works on
+  its own; off means vanilla scanning.
 
 Leave them off to do everything by command.
 
@@ -186,7 +188,7 @@ Yes (v1.5.0+). The mod reads your full load order — base game, Shattered Space
 mods — following the game's own load-order rules. No per-DLC patch needed.
 
 **Does it conflict with other mods?**
-Very unlikely. The ESM only *adds* two settings records and modifies no vanilla record. The DLL
+Very unlikely. The ESM only *adds* three settings records and modifies no vanilla record. The DLL
 changes no game files on disk.
 
 **Will it survive game updates?**

@@ -119,11 +119,12 @@ If you'd rather skip the levels:
 
 [size=4][b]Optional settings[/b][/size]
 
-Two toggles under Settings > Gameplay, both off by default:
+Three toggles under Settings > Gameplay, all off by default:
 
 [list]
 [*][b]Hand Scanner[/b] - scanning any single plant or creature on foot finishes that whole world for you.
 [*][b]Orbital Scanner[/b] - scanning a planet or moon on the star map finishes that world, and the info panel updates to 100% on the spot.
+[*][b]Instant Scan[/b] - one hand scan fully completes a plant or creature instead of several. Works on its own; off means vanilla scanning.
 [/list]
 
 Leave them off to do everything by command.
@@ -153,7 +154,7 @@ No. Re-runs detect the work is already done and do nothing — no double XP, no 
 Yes (v1.5.0+). The mod reads your full load order — base game, Shattered Space, Creations, other mods — following the game's own load-order rules. No per-DLC patch needed.
 
 [b]Does it conflict with other mods?[/b]
-Very unlikely. The ESM only [i]adds[/i] two settings records and modifies no vanilla record. The DLL changes no game files on disk.
+Very unlikely. The ESM only [i]adds[/i] three settings records and modifies no vanilla record. The DLL changes no game files on disk.
 
 [b]Will it survive game updates?[/b]
 Like every SFSE mod, the DLL needs a matching SFSE and Address Library for your exact game version — after a game patch, wait for those to update. Your completed surveys are never at risk; they live in the save.

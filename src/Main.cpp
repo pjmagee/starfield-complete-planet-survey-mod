@@ -44,6 +44,37 @@ namespace Engine
     using fn_bstarray_grow_t = std::uint32_t* (*)(std::int64_t* header, std::uint32_t* pos, const std::uint32_t* value);
     using fn_resolve_canonical_form_t = std::uintptr_t (*)(void* form);
     using fn_refresh_starmap_t = void (*)(void* controller, std::uint32_t planetId);
+    // ID_101224: Actor perk lookup -> PerkRankData* {BGSPerk* perk @+0, u8 rank @+8} or null when the
+    // actor lacks the perk (Papyrus HasPerk ID_116660 = result && rank != 0). Takes the actor's own
+    // perk read lock (+0x36C).
+    using fn_find_perk_rank_t = void* (*)(void* actor, void* perk);
+    // ID_101322: AwardXP(player, amount /*XMM1*/, reason, applyPerkMult, src, unused, unused). The
+    // vanilla scan path passes (PlayerRef, *ID_909785, 0xD "Scan", 1, ref, 0, 0); Papyrus
+    // RewardPlayerXP (ID_117447) passes a null src, so a null ref is a supported input.
+    using fn_award_xp_t = void (*)(void* player, float amount, std::int32_t reason, bool applyPerkMult, void* src,
+                                   void* unused1, void* unused2);
+    // ID_83019: dispatch the ObjectScannedEvent (source ID_83018). That source has exactly THREE sinks
+    // (verified 2026-12-05, Ghidra xrefs): the MiscStats handler ID_100393 (Flora/Fauna Fully Scanned,
+    // Unique Creatures — reads formId/pct/newly only), BGSPlanetContentManager ID_99821 and the Scan
+    // Surface activity ID_36030 (both resolve the ref handle and return when it does not resolve).
+    // It does NOT reach Papyrus: OnPlayerScannedObject / OnScanned come from a different source
+    // (ID_64215, hand-scanner UI only). A null ref becomes the null handle (ID_944496 == 0), which
+    // never resolves. Trailing args are (pct, newly) in that order; the vanilla temp-ref path
+    // (ID_52160) calls it as (planet, biome, ref, formId, 100, 1).
+    using fn_fire_object_scanned_t = void (*)(std::uint32_t planetId, std::uint32_t biomeId, void* ref,
+                                              std::uint32_t formId, std::uint8_t pct, std::uint8_t newly);
+
+    // Mod-local ids CommonLibSF does not (yet) name — the real-scan side effects the species green
+    // path replicates (perk-gated markers, scan XP, ObjectScannedEvent). Bound through the SAME
+    // X-macro table below (probe + direct RVA), never as a bare REL::Relocation.
+    namespace CpsIds
+    {
+        inline constexpr REL::ID FindPerkRank {101224};             // Actor -> PerkRankData* | null
+        inline constexpr REL::ID AwardXP {101322};                  // player XP award (+ XP-gained event)
+        inline constexpr REL::ID ScanCompleteXPReward {909785};     // float: species scan-complete XP
+        inline constexpr REL::ID FireObjectScanned {83019};         // ObjectScannedEvent dispatch
+        inline constexpr REL::ID FloraTypeOrganicKeyword {894885};  // DO global: FloraTypeOrganic BGSKeyword*
+    }  // namespace CpsIds
 
     // === Address-library ids (single source of truth = CommonLibSF RE::ID::…) ===
     // Probe + direct RVA assign (never IDDB for our bindings — avoids REX::FAIL).
@@ -68,7 +99,13 @@ namespace Engine
     X(BSTArrayU32Grow, RE::ID::BSTArray::U32PushGrow.id(), fn_bstarray_grow_t)                                \
     X(ResolveCanonicalForm, RE::ID::ScannableComponent::ResolveCanonicalForm.id(), fn_resolve_canonical_form_t) \
     X(AllFormsMap, RE::ID::TESForm::AllFormsMap.id(), std::uintptr_t*)                                        \
-    X(RefreshStarMapPanelData, RE::ID::StarMap::RefreshPanelData.id(), fn_refresh_starmap_t)
+    X(RefreshStarMapPanelData, RE::ID::StarMap::RefreshPanelData.id(), fn_refresh_starmap_t)                  \
+    X(PlayerSingleton, RE::ID::PlayerCharacter::Singleton.id(), void**)                                       \
+    X(FindPerkRank, CpsIds::FindPerkRank.id(), fn_find_perk_rank_t)                                           \
+    X(AwardXP, CpsIds::AwardXP.id(), fn_award_xp_t)                                                           \
+    X(ScanCompleteXPReward, CpsIds::ScanCompleteXPReward.id(), float*)                                        \
+    X(FireObjectScanned, CpsIds::FireObjectScanned.id(), fn_fire_object_scanned_t)                            \
+    X(FloraTypeOrganicKeyword, CpsIds::FloraTypeOrganicKeyword.id(), RE::TESForm**)
 
 #define CPS_HOOKSITE_IDS(X)                                                            \
     X(ProgressUpdater, RE::ID::BGSPlanet::ProgressUpdater.id())                        \
@@ -144,6 +181,12 @@ namespace Engine
     static_assert(RE::ID::BGSPlanet::ProgressUpdater.id() == 52157ull);
     static_assert(RE::ID::BGSPlanet::ScanLevelWriter.id() == 52173ull);
     static_assert(RE::ID::StarMap::ScanHandler.id() == 94011ull);
+    static_assert(RE::ID::PlayerCharacter::Singleton.id() == 922868ull);
+    static_assert(CpsIds::FindPerkRank.id() == 101224ull);
+    static_assert(CpsIds::AwardXP.id() == 101322ull);
+    static_assert(CpsIds::ScanCompleteXPReward.id() == 909785ull);
+    static_assert(CpsIds::FireObjectScanned.id() == 83019ull);
+    static_assert(CpsIds::FloraTypeOrganicKeyword.id() == 894885ull);
     static_assert(RE::BSGalaxy::kKnowledgeDbOffset == 0x8B0);
     static_assert(RE::BSGalaxy::PlayerKnowledge::kMapOffset == 0x268);
     static_assert(RE::BSGalaxy::PlayerKnowledge::kLookupNotFound == 0xfe0);
@@ -192,6 +235,14 @@ namespace Engine
     constexpr std::size_t kAggPtrSpan0End    = 0x1f0;
     constexpr std::size_t kAggPtrSpan1Begin  = 0x200;
     constexpr std::size_t kAggPtrSpan1End    = 0x208;
+    // The engine's own survey TOTALS inside the same buffer — exactly what ID_97853 and ID_52157 read
+    // right after the aggregator call (decompile: buffer @local_288/local_298, ints @+0x1C0/+0x1C4,
+    // float @+0x1CC). scanned == total is the engine's "fully surveyed" test.
+    constexpr std::size_t kAggScannedCountOff = 0x1c0;  // int: survey items scanned
+    constexpr std::size_t kAggTotalCountOff   = 0x1c4;  // int: survey items total
+    constexpr std::size_t kAggPercentOff      = 0x1cc;  // float: 0..1
+    // ID_97853 / ID_52157 scale the 0..1 percent by this (ID_500678) for the ctx prev-pct field.
+    constexpr float kSurveyPercentScale = 100.0f;
 
     constexpr std::size_t   kSpeciesHashmapOff        = PK::kSpeciesHashmapOff;
     constexpr std::size_t   kSpeciesSlotsPtrOff       = PK::kSpeciesSlotsPtrOff;
@@ -207,6 +258,12 @@ namespace Engine
     constexpr std::uint32_t kUniversalMarkerA    = 0x0023E90Du;
     constexpr std::uint32_t kUniversalMarkerB    = 0x002634BEu;
     constexpr std::size_t   kMaxSpeciesAttrBytes = 0x400;
+    // PerkRankData (ID_101224 result): BGSPerk* @+0x00, u8 rank @+0x08.
+    constexpr std::size_t   kPerkRankDataRankOff = 0x08;
+    // AwardXP reason passed by the vanilla species scan (ID_52158 -> ID_101322).
+    constexpr std::int32_t  kXPReasonScan        = 0xD;
+    // Sanity cap on the per-species scan XP GMST before multiplying (vanilla is a small value).
+    constexpr float         kMaxScanXPPerSpecies = 10000.0f;
 
     std::uintptr_t GetKnowledgeDB()
     {
@@ -333,9 +390,52 @@ namespace Engine
         return true;
     }
 
+    // One species/resource slot's scan state on a planet's knowledge subobj. The engine's per-scan
+    // writer (ID_52158 -> ID_124898) adds ONE to the count byte (+0x21) per scan and keeps the percent
+    // byte (+0x20) at min(100, count / required), so:
+    //   count == 0                 never scanned (or no slot yet)
+    //   count != 0, percent < 100  PARTLY scanned by hand — NOT complete
+    //   count != 0, percent >= 100 fully scanned
+    // (+0x21 is a COUNT, not a flag: treating any non-zero count as "fully scanned" made the mod finish
+    // a partly scanned species with no XP / Statistics / event — review finding M3.)
+    struct SpeciesSlotState
+    {
+        bool         exists {false};
+        std::uint8_t count {0};
+        std::uint8_t percent {0};
+
+        [[nodiscard]] bool Untouched() const noexcept { return count == 0; }
+        [[nodiscard]] bool Complete() const noexcept { return count != 0 && percent >= kScanPercentComplete; }
+    };
+
+    // Pure read; a null subobj / missing slot reads as the default (never scanned) state.
+    SpeciesSlotState ReadSpeciesSlotState(void* subobj, std::uint32_t key)
+    {
+        SpeciesSlotState st;
+        if (!subobj || !key)
+            return st;
+        const auto base    = reinterpret_cast<std::uintptr_t>(subobj);
+        const auto hashmap = base + kSpeciesHashmapOff;
+        const auto hashEnd = *reinterpret_cast<std::uint64_t*>(base + kSpeciesHashEndOff);
+        const auto slots   = *reinterpret_cast<std::uintptr_t*>(base + kSpeciesSlotsPtrOff);
+        if (!slots)
+            return st;
+        const auto idx = HashSpeciesSlot(hashmap, &key);
+        if (idx == hashEnd)
+            return st;  // no slot yet
+        const auto slotAddr = slots + idx * kSpeciesSlotStride;
+        st.exists           = true;
+        st.count            = *reinterpret_cast<std::uint8_t*>(slotAddr + kSpeciesSlotScanFlagOff);
+        st.percent          = *reinterpret_cast<std::uint8_t*>(slotAddr + kSpeciesSlotPercentOff);
+        return st;
+    }
+
     // Mark one species/resource form scanned on a planet. `cachedSubobj` is the planet's knowledge
     // subobj when the caller already resolved it once (issue #9 — avoid a DbLookup per species);
     // pass nullptr to resolve here (null-checked fallback for callers without a cache).
+    // A slot that is ALREADY fully scanned is left untouched and reported as success (review finding
+    // L1: every run used to add `delta` to the count byte again — 100, 200, 255 — which is save data no
+    // vanilla scan produces).
     int MarkSpeciesScannedForPlanet(std::uint32_t planetId, std::uint32_t speciesFormId, std::uint8_t delta,
                                     std::uint8_t* cachedSubobj = nullptr)
     {
@@ -353,8 +453,11 @@ namespace Engine
         if (!subobj)
             return 0;
 
-        // Set BOTH bytes the engine's real scan sets: the scan-flag (+0x21, what
-        // GetSurveyPercent counts on) and the percent byte (+0x20, the per-species %).
+        if (ReadSpeciesSlotState(subobj, speciesFormId).Complete())
+            return 1;  // already fully scanned — no repeat write (L1)
+
+        // Set BOTH bytes the engine's real scan sets: the scan count (+0x21) and the percent byte
+        // (+0x20, the per-species %).
         SetScanFlag(subobj, speciesFormId, delta, 0);
         SetScanPercent(subobj, speciesFormId, Engine::kScanPercentComplete, 0);
         return 1;
@@ -484,24 +587,121 @@ namespace Engine
         return marked;
     }
 
-    // Fire the survey check/notify routine. Triggers the completion event that
-    // generates the "<Planet> Survey Data" slate when the survey hits 100%.
+    // The ENGINE's survey totals for a planet (its aggregator, ID_1016657) — the numbers the game's
+    // own survey check decides on. `ok` is false when the read faulted (then nothing else is valid).
+    // `hasEntry` is false when the planet has no knowledge entry yet (never discovered): nothing can
+    // be scanned on it, so it is "not complete" by definition and the aggregator is NOT called — the
+    // game itself only ever aggregates a planet after its entry exists, so we don't either.
+    struct SurveyTotals
+    {
+        bool  ok {false};
+        bool  hasEntry {false};
+        int   scanned {0};
+        int   total {0};
+        float percent {0.0f};  // 0..1
+
+        // The engine's exact "fully surveyed" test (ID_97853: local_c8 == local_c4), on real totals.
+        // total <= 0 is never treated as complete here — the engine's own check then decides.
+        [[nodiscard]] bool Complete() const noexcept { return ok && hasEntry && total > 0 && scanned == total; }
+    };
+
+    SurveyTotals ReadSurveyTotals(std::uint32_t planetId)
+    {
+        SurveyTotals t;
+        if (!planetId)
+            return t;
+        try
+        {
+            const auto db = GetKnowledgeDB();
+            if (!db)
+                return t;  // ok stays false
+            if (!ResolvePlanetSubobj(db, planetId))
+            {
+                t.ok = true;  // no entry -> nothing scanned -> not complete; no aggregator call
+                return t;
+            }
+            t.hasEntry = true;
+            alignas(16) std::uint8_t buf[0x400] {};
+            SurveyAggregator(buf, planetId);
+            t.scanned = *reinterpret_cast<const std::int32_t*>(buf + kAggScannedCountOff);
+            t.total   = *reinterpret_cast<const std::int32_t*>(buf + kAggTotalCountOff);
+            t.percent = *reinterpret_cast<const float*>(buf + kAggPercentOff);
+            SurveyBufferFree(buf);
+            t.ok = true;
+        }
+        catch (...)
+        {
+            spdlog::warn("ReadSurveyTotals: aggregator faulted for planet 0x{:08X}", planetId);
+        }
+        return t;
+    }
+
+    enum class SurveyNotify
+    {
+        kSkippedAlreadyComplete,  // planet was fully surveyed BEFORE the write -> no call, no re-fire
+        kSkippedNoTotals,         // the pre-write totals could not be read -> no call (fail closed)
+        kCalled,                  // ID_97853 ran; it fires survey-complete iff scanned == total now
+    };
+
+    // Run the game's survey check (ID_97853) after a write, the way the vanilla scan updater
+    // (ID_52157) does: with the planet's survey totals captured BEFORE the write. The engine's check
+    // fires the survey-complete event (Survey Data slate, survey XP, Planets Fully Surveyed) whenever
+    // scanned == total at call time and has NO memory of having fired before — the caller's
+    // "was already complete" flag is its only dedupe. So:
+    //   - `before` complete  -> do not call at all (exactly what ID_52157's ctx+9 flag does). This is
+    //     what stops a re-run on a finished planet from inflating Planets Fully Surveyed (M2).
+    //   - otherwise          -> call; the ENGINE decides from its own totals whether the planet is now
+    //     complete. The mod's own bookkeeping (slots built / appended / "fully marked") no longer
+    //     decides, so a planet that reaches 100% always gets its event (M1).
+    // Every native that writes survey state takes `before` at entry and calls this at exit, so
+    // whichever write tips the planet over fires exactly once.
     //
-    // The ctx struct matches ID_97853's expectations: planet_id at +0, float prev-pct
-    // at +4, byte flag at +8 (0 = skip progress event dispatch), byte skip at +9 (0 = run).
-    void NotifySurveyProgress(std::uint32_t planetId)
+    // ctx (ID_97853): planetId @+0, float prev-pct @+4, reason byte @+8, already-complete byte @+9.
+    // The reason stays 0 ("Unknown") on purpose: a non-zero reason also dispatches the survey-PROGRESS
+    // event (source ID_64214), whose only listeners are the hand-scanner UI model and telemetry — no
+    // script and no Statistics counter — and this runs on a Papyrus thread, where UI sinks do not
+    // belong. Known difference 5 (no progress event) is therefore kept, deliberately.
+    // `quiet`: galaxy sweeps log at DEBUG (one INFO line per planet would be ~1,800 lines).
+    SurveyNotify NotifySurveyProgress(std::uint32_t planetId, const SurveyTotals& before, const char* who,
+                                      bool quiet = false)
     {
         if (!planetId)
-            return;
+            return SurveyNotify::kSkippedNoTotals;
+        const auto level = quiet ? spdlog::level::debug : spdlog::level::info;
+        if (!before.ok)
+        {
+            spdlog::warn("SurveyCheck[{}]: planet 0x{:08X} — pre-write totals unreadable, survey check NOT run",
+                         who, planetId);
+            return SurveyNotify::kSkippedNoTotals;
+        }
+        if (before.Complete())
+        {
+            spdlog::log(level,
+                        "SurveyCheck[{}]: planet 0x{:08X} already at 100% before this step ({}/{}) -> "
+                        "survey-complete not fired again",
+                        who, planetId, before.scanned, before.total);
+            return SurveyNotify::kSkippedAlreadyComplete;
+        }
         struct Ctx
         {
             std::uint32_t planetId;
             float         prevPct;
-            std::uint8_t  flag;
-            std::uint8_t  skip;
+            std::uint8_t  reason;
+            std::uint8_t  alreadyComplete;
             std::uint16_t pad {};
-        } ctx {planetId, 0.0f, 0, 0, 0};
+        } ctx {planetId, before.percent * kSurveyPercentScale, 0, 0, 0};
         SurveyCheckNotify(&ctx);
+        if (spdlog::should_log(level))
+        {
+            const auto after = ReadSurveyTotals(planetId);
+            spdlog::log(level, "SurveyCheck[{}]: planet 0x{:08X} {}/{} ({:.1f}%) -> {}/{} ({:.1f}%) => {}", who,
+                        planetId, before.scanned, before.total, before.percent * 100.0f, after.scanned, after.total,
+                        after.percent * 100.0f,
+                        !after.ok          ? "totals unreadable after the check"
+                        : after.Complete() ? "survey-complete event FIRED (first time at 100%)"
+                                           : "not complete yet, no event");
+        }
+        return SurveyNotify::kCalled;
     }
 
     // Write a planet's ref-free survey STATE: the attribute "known" bits (magneto-
@@ -589,29 +789,15 @@ namespace Engine
         }
     }
 
-    // True if `key`'s species slot on this planet's knowledge subobj is ALREADY flagged
-    // scanned (slot+0x21 != 0) — i.e. it was fully scanned before we touch it. Lets the
-    // caller count ONLY newly-scanned species toward the Statistics counters (a natural
-    // scan increments once, on the 0->100% transition). Pure read; guards a missing slot.
-    bool IsSpeciesScanned(void* subobj, std::uint32_t key)
+    // True if `key`'s species slot on this planet's knowledge subobj is FULLY scanned (count != 0 and
+    // percent at 100). A partly scanned species (one or two hand scans) is NOT fully scanned.
+    bool IsSpeciesFullyScanned(void* subobj, std::uint32_t key)
     {
-        if (!subobj)
-            return false;
-        const auto base    = reinterpret_cast<std::uintptr_t>(subobj);
-        const auto hashmap = base + kSpeciesHashmapOff;
-        const auto hashEnd = *reinterpret_cast<std::uint64_t*>(base + kSpeciesHashEndOff);
-        const auto slots   = *reinterpret_cast<std::uintptr_t*>(base + kSpeciesSlotsPtrOff);
-        if (!slots)
-            return false;
-        const auto idx = HashSpeciesSlot(hashmap, &key);
-        if (idx == hashEnd)
-            return false;  // no slot yet -> not previously scanned
-        const auto slotAddr = slots + idx * kSpeciesSlotStride;
-        return *reinterpret_cast<std::uint8_t*>(slotAddr + kSpeciesSlotScanFlagOff) != 0;
+        return ReadSpeciesSlotState(subobj, key).Complete();
     }
 
     // True if this planet is ALREADY fully marked complete BY US: its attribute "known" bits are all
-    // set AND every authored species is scan-flagged. This mirrors the exact state our completion
+    // set AND every authored species is fully scanned. This mirrors the exact state our completion
     // writes, so it's the idempotency signal for the survey-COMPLETE event. We must NOT re-fire that
     // event for a planet we already completed: the engine's "Planets Fully Surveyed" statistic is NOT
     // deduped — every complete-event fire increments it — so re-running a completion would inflate it
@@ -634,11 +820,102 @@ namespace Engine
                 std::uint32_t key = CanonicalFormId(RE::TESForm::LookupByID(sf));
                 if (key == 0)
                     key = sf;
-                if (!IsSpeciesScanned(subobj, key))
-                    return false;  // a species still unscanned -> not complete
+                if (!IsSpeciesFullyScanned(subobj, key))
+                    return false;  // a species not fully scanned -> not complete
             }
         }
         return true;
+    }
+
+    // The player's ranks in the perks the HandScanner catalogs gate markers on (Skill_Botany /
+    // Skill_Zoology in vanilla, read from the catalogs so DLC/Creation edits are picked up). A real
+    // scan evaluates those HasPerk conditions against PlayerRef live; this is the same test (ID_101224
+    // -> PerkRankData, rank byte != 0, exactly Papyrus HasPerk). Returns the runtime FormIDs the
+    // player holds at rank >= 1. Fail-closed: any fault -> the perk counts as NOT held.
+    std::vector<std::uint32_t> GetPlayerGatingPerks()
+    {
+        std::vector<std::uint32_t> held;
+        auto** const playerSlot = PlayerSingleton.get();
+        void* const  player     = playerSlot ? *playerSlot : nullptr;
+        if (!player)
+            return held;
+        for (const auto perkId : Esm::GetCatalogGatingPerks())
+        {
+            auto* const perk = RE::TESForm::LookupByID(perkId);
+            if (!perk || perk->GetFormType() != RE::FormType::kPERK)
+                continue;
+            try
+            {
+                const auto rankData = reinterpret_cast<std::uintptr_t>(FindPerkRank(player, perk));
+                if (rankData != 0 && *reinterpret_cast<const std::uint8_t*>(rankData + kPerkRankDataRankOff) != 0)
+                    held.push_back(perkId);
+            }
+            catch (...)
+            {
+                spdlog::warn("GetPlayerGatingPerks: perk 0x{:08X} lookup faulted -> treated as not held", perkId);
+            }
+        }
+        return held;
+    }
+
+    // Fire the game's own ObjectScannedEvent for one species that became fully scanned now — what a
+    // real scan's ID_52157 does on completion. Its MiscStats sink (ID_100393) owns the Statistics:
+    //   FLOR & pct >= 100 -> Flora Fully Scanned;  NPC_ & pct >= 100 -> Fauna Fully Scanned;
+    //   NPC_ & newly != 0 -> Unique Creatures Scanned (any pct; no dedupe in the sink).
+    // so we do NOT write them ourselves (no double count). `firstScan` = the species had never been
+    // scanned before (count byte was 0): pass newly = 1, as the engine does (newly = prevCount == 0).
+    // A species the player had already partly scanned got its newly = 1 event from that first real
+    // scan, so it is finished with newly = 0 — Fully Scanned counts, Unique Creatures does not repeat.
+    // No live ref exists for a ref-free green, so ref = null -> the null handle, which the other two
+    // sinks ignore; the event never reaches Papyrus (see fn_fire_object_scanned_t). Returns false if the
+    // call faulted; the caller then falls back to the direct counter write so stats still land.
+    bool FireObjectScannedEvent(std::uint32_t planetId, std::uint32_t speciesFormId, bool firstScan)
+    {
+        try
+        {
+            FireObjectScanned(planetId, 0, nullptr, speciesFormId, kScanPercentComplete, firstScan ? 1 : 0);
+            return true;
+        }
+        catch (...)
+        {
+            spdlog::warn("FireObjectScannedEvent: planet 0x{:08X} species 0x{:08X} faulted", planetId, speciesFormId);
+            return false;
+        }
+    }
+
+    // Award the vanilla species scan-complete XP `count` times in one call: ID_101322(PlayerRef,
+    // fScanComplete XP (ID_909785) * count, reason 0xD "Scan", applyPerkMult = true, src = null).
+    // A real scan awards it per species on the not-complete -> complete transition for a creature, or
+    // a plant carrying FloraTypeOrganic; the caller counts exactly those. Guarded; a fault awards nothing.
+    void AwardScanXP(int count)
+    {
+        if (count <= 0)
+            return;
+        const auto* reward     = ScanCompleteXPReward.get();
+        auto** const playerSlot = PlayerSingleton.get();
+        void* const  player     = playerSlot ? *playerSlot : nullptr;
+        if (!reward || !player)
+            return;
+        const float per = *reward;
+        if (!(per > 0.0f) || per > kMaxScanXPPerSpecies)  // NaN / nonsense guard
+            return;
+        try
+        {
+            AwardXP(player, per * static_cast<float>(count), kXPReasonScan, true, nullptr, nullptr, nullptr);
+            spdlog::debug("AwardScanXP: {} species x {} XP", count, per);
+        }
+        catch (...)
+        {
+            spdlog::warn("AwardScanXP: AwardXP faulted ({} species)", count);
+        }
+    }
+
+    // Runtime FormID of the FloraTypeOrganic keyword (DO global ID_894885), 0 if unbound.
+    std::uint32_t FloraTypeOrganicKeywordId()
+    {
+        auto** const slot = FloraTypeOrganicKeyword.get();
+        const auto*  kw   = slot ? *slot : nullptr;
+        return kw ? kw->GetFormID() : 0;
     }
 
     int MarkEsmSpeciesForPlanet(std::uint32_t planetId, SpeciesKind kind = SpeciesKind::Both)
@@ -648,16 +925,18 @@ namespace Engine
         if (it == m.end())
             return 0;  // barren / resource-only body — no authored flora/fauna
 
-        // Prior scan-state source for the character Statistics: count ONLY species that
-        // transition to fully-scanned now (like a natural scan), so repeated completions
-        // don't double-count. Resolve the knowledge subobj ONCE (issue #9) for both the
-        // pre-write IsSpeciesScanned reads and the MarkSpeciesScannedForPlanet writes below.
+        // Real-scan side effects fire ONLY for species that transition to fully-scanned now (like a
+        // natural scan's prev < required <= new), so repeated completions never re-fire the event,
+        // re-award XP or double-count. Resolve the knowledge subobj ONCE (issue #9) for both the
+        // pre-write slot-state reads and the MarkSpeciesScannedForPlanet writes below.
         std::uint8_t* const subobj = [&]() -> std::uint8_t* {
             const auto db = GetKnowledgeDB();
             return db ? ResolvePlanetSubobj(db, planetId) : nullptr;
         }();
+        const std::uint32_t organicKw = FloraTypeOrganicKeywordId();
 
-        int marked = 0, floraNew = 0, faunaNew = 0;
+        int marked = 0, floraNew = 0, faunaNew = 0, partial = 0, already = 0, xpCount = 0;
+        int floraFallback = 0, faunaFallback = 0, uniqueFallback = 0;
         for (const auto speciesFormId : it->second)
         {
             if (!SpeciesMatchesKind(speciesFormId, kind))
@@ -669,46 +948,78 @@ namespace Engine
             std::uint32_t key = CanonicalFormId(RE::TESForm::LookupByID(speciesFormId));
             if (key == 0)
                 key = speciesFormId;
-            const bool wasScanned = IsSpeciesScanned(subobj, key);  // capture BEFORE the write
+            // Slot state BEFORE the write decides the side effects (M3):
+            //   already fully scanned -> nothing at all (no write, no event, no XP);
+            //   never scanned         -> write + event(newly=1) + XP;
+            //   partly scanned by hand-> write + event(newly=0) + XP (vanilla awards the XP when the
+            //                            count crosses the required count, whatever it was before).
+            const auto before = ReadSpeciesSlotState(subobj, key);
+            if (before.Complete())
+            {
+                ++marked;   // still "a species in the complete state" for the caller's count
+                ++already;
+                continue;
+            }
             if (MarkSpeciesScannedForPlanet(planetId, key, kDefaultScanDelta, subobj) == 1)
             {
                 ++marked;
-                // Newly fully-scanned -> tally by kind for the Statistics counters, matching a
-                // natural scan (the ID_100393 handler classifies flora vs fauna by form type).
-                if (!wasScanned)
+                auto* const f = RE::TESForm::LookupByID(speciesFormId);
+                if (!f)
+                    continue;
+                const auto ft = f->GetFormType();
+                if (ft != RE::FormType::kFLOR && ft != RE::FormType::kNPC_)
+                    continue;
+                const bool isFlora   = ft == RE::FormType::kFLOR;
+                const bool firstScan = before.Untouched();
+                (isFlora ? floraNew : faunaNew)++;
+                if (!firstScan)
+                    ++partial;
+                spdlog::debug("MarkEsmSpeciesForPlanet: species 0x{:08X} key 0x{:08X} count {} pct {} -> complete "
+                              "({}, event newly={})",
+                              speciesFormId, key, before.count, before.percent,
+                              firstScan ? "first scan" : "finished from a partial scan", firstScan ? 1 : 0);
+                // The game's ObjectScannedEvent (-> Flora/Fauna Fully Scanned, Unique Creatures). Keyed
+                // by the species' own form id, the id the event's sinks classify.
+                if (!FireObjectScannedEvent(planetId, speciesFormId, firstScan))
                 {
-                    if (auto* f = RE::TESForm::LookupByID(speciesFormId))
-                    {
-                        const auto ft = f->GetFormType();
-                        if (ft == RE::FormType::kFLOR)
-                            ++floraNew;
-                        else if (ft == RE::FormType::kNPC_)
-                            ++faunaNew;
-                    }
+                    (isFlora ? floraFallback : faunaFallback)++;
+                    if (!isFlora && firstScan)
+                        ++uniqueFallback;
                 }
+                // Scan XP: every creature; a plant only when it carries FloraTypeOrganic (ID_52158's test).
+                if (!isFlora || (organicKw != 0 && Esm::SpeciesHasKeyword(speciesFormId, organicKw)))
+                    ++xpCount;
             }
         }
 
-        // Replicate the per-species Data-menu Statistics increments a natural scan makes.
-        // Flora/Fauna Fully Scanned by newly-completed species of each kind; Unique Creatures
-        // Scanned tracks distinct fauna species (one unique creature per species), so += faunaNew.
-        // Null-check the interned-name globals before deref (crash-safety: a missing versionlib
-        // binding must no-op, not fault the player's game).
-        if (floraNew)
+        AwardScanXP(xpCount);
+
+        // Fallback ONLY for species whose event dispatch faulted: write the counters directly so the
+        // Statistics still land (never for a species whose event fired — that would double count).
+        // Mirrors the MiscStats sink: Unique Creatures only for a creature's FIRST scan.
+        if (floraFallback)
         {
             if (const auto* name = MiscStatNameFloraFullyScanned.get())
-                IncrementMiscStat(*name, floraNew);
+                IncrementMiscStat(*name, floraFallback);
         }
-        if (faunaNew)
+        if (faunaFallback)
         {
             if (const auto* name = MiscStatNameFaunaFullyScanned.get())
-                IncrementMiscStat(*name, faunaNew);
-            if (const auto* name = MiscStatNameUniqueCreatures.get())
-                IncrementMiscStat(*name, faunaNew);
+                IncrementMiscStat(*name, faunaFallback);
         }
-        if (floraNew || faunaNew)
-            spdlog::debug("MarkEsmSpeciesForPlanet: planet 0x{:08X} stats += flora {}, fauna {} (unique {})",
-                          planetId, floraNew, faunaNew, faunaNew);
+        if (uniqueFallback)
+        {
+            if (const auto* name = MiscStatNameUniqueCreatures.get())
+                IncrementMiscStat(*name, uniqueFallback);
+        }
+        // One INFO line per planet that has species (life worlds only — a few hundred galaxy-wide):
+        // the evidence for M3 (partial -> event + XP) and L1 (already complete -> no write).
+        if (floraNew || faunaNew || already)
+            spdlog::info("Species[planet 0x{:08X}]: {} flora + {} fauna completed now ({} first-scan event newly=1, "
+                         "{} finished from a partial hand scan event newly=0), {} already complete (no write, no "
+                         "event, no XP), {} XP awards, {} stat fallbacks",
+                         planetId, floraNew, faunaNew, floraNew + faunaNew - partial, partial, already, xpCount,
+                         floraFallback + faunaFallback);
         return marked;
     }
 
@@ -810,6 +1121,14 @@ namespace Engine
     // Guarded by g_sweepMtx with the other sweep vectors.
     inline std::vector<std::uint32_t> g_barrenWorkForms;
     inline std::mutex                 g_sweepMtx;
+
+    // Planets the barren enumeration must leave out this run (review H2): the target planets of the
+    // player's accepted mission-board survey missions. Papyrus clears and refills this at the start
+    // of every barren run (ClearExcludedPlanets / ExcludePlanet). Runtime PNDT form ids; a handful at
+    // most, so a vector + linear find. Own mutex: independent of the sweep's failure accounting.
+    inline std::mutex                 g_excludedMtx;
+    inline std::vector<std::uint32_t> g_excludedPlanetForms;
+    constexpr std::size_t             kMaxExcludedPlanets = 256;  // bound: far above any real mission count
     // Barren planets the last sweep did NOT attempt because the consecutive-fault cap aborted it
     // (0 on a healthy run). They are in neither the straggler list nor the failure report — this
     // count is how the abort is surfaced to Papyrus (GetSweepNotAttemptedCount) so the popup can
@@ -970,6 +1289,28 @@ namespace Engine
         int faulted   = 0;
 
         const auto& planetSpecies = Esm::GetPlanetSpecies();
+        // FAIL CLOSED (review M6): "barren" is decided by ABSENCE from the species map, so a map that
+        // failed to load would class every living world as barren and the sweep would half-complete
+        // it (species flagged with no markers / XP / events) — permanently, in the save. With no usable
+        // map there is no safe barren list at all; with a partly failed load order, planets that
+        // belong to a plugin we could not read have unknown life status and are left out.
+        const auto health = Esm::GetParseHealth();
+        if (!health.Usable())
+        {
+            spdlog::error("CollectBarrenPlanetForms: galaxy data unusable (parse completed={}, {} life planets, "
+                          "{}/{} plugin files read, base master {}) — barren list left EMPTY so no world is "
+                          "mis-classified; see the EsmReader lines above",
+                          health.completed, health.planets, health.sourcesParsed, health.sourcesTotal,
+                          health.baseFailed ? "FAILED" : "ok");
+            return work;
+        }
+        int skippedUnknown  = 0;
+        int skippedExcluded = 0;
+        std::vector<std::uint32_t> excluded;
+        {
+            std::lock_guard lock(g_excludedMtx);
+            excluded = g_excludedPlanetForms;  // snapshot: the lambda below must not hold our mutex
+        }
         ForEachFormOfType(RE::FormType::kPNDT, [&](RE::TESForm* form)
         {
             ++total;
@@ -990,6 +1331,20 @@ namespace Engine
                     ++skippedLiving;
                     return;
                 }
+                if (health.sourcesFailed != 0 && Esm::IsFromFailedSource(form->GetFormID()))
+                {
+                    ++skippedUnknown;  // its plugin could not be read -> life status unknown -> leave alone
+                    return;
+                }
+                if (!excluded.empty() &&
+                    std::find(excluded.begin(), excluded.end(), form->GetFormID()) != excluded.end())
+                {
+                    ++skippedExcluded;  // accepted survey-mission target (H2) -> the player finishes it on the planet
+                    spdlog::info("CollectBarrenPlanetForms: planet form 0x{:08X} left out — target of an accepted "
+                                 "survey mission",
+                                 form->GetFormID());
+                    return;
+                }
                 work.push_back(form->GetFormID());
             }
             catch (...)
@@ -997,6 +1352,14 @@ namespace Engine
                 ++faulted;
             }
         });
+        if (health.sourcesFailed != 0)
+            spdlog::warn("CollectBarrenPlanetForms: {} of {} plugin files could not be read; {} planets from those "
+                         "plugins left OUT of the barren list (life status unknown)",
+                         health.sourcesFailed, health.sourcesTotal, skippedUnknown);
+        if (skippedExcluded > 0)
+            spdlog::info("CollectBarrenPlanetForms: {} accepted survey-mission target planet(s) left out of the "
+                         "barren list",
+                         skippedExcluded);
         if (faulted > 0)
             spdlog::warn("CollectBarrenPlanetForms: {} PNDT forms faulted during classification and were skipped", faulted);
         return work;
@@ -1152,6 +1515,21 @@ namespace Engine
                     //     PRE-write ~0% survey, so it does NOT complete/reward. The create and that internal
                     //     notify are welded inside one opaque engine call and cannot be separated (decompile:
                     //     re/ghidra/output/scan-complete.txt, ID_102651 — ID_52204 @ +0x108, ID_97853 @ +0x241).
+                    // The engine's own totals BEFORE any write — handed to the survey check at step 3
+                    // (review M1/M2: the engine's numbers, not our bookkeeping, decide a re-fire).
+                    const auto before = ReadSurveyTotals(planetId);
+                    if (before.Complete())
+                    {
+                        // Fully surveyed by the GAME's own count (e.g. finished by hand) even though our
+                        // attribute-bit record says otherwise: leave it alone. Running the discover below
+                        // would send survey-complete again through its internal check (review M2).
+                        spdlog::info("SweepBarrenChunk: planet 0x{:08X} already at 100% by the game's own totals "
+                                     "({}/{}) -> left alone, survey-complete not fired again",
+                                     planetId, before.scanned, before.total);
+                        consecutiveFaults = 0;
+                        ++advanced;
+                        continue;
+                    }
                     ScanCompletePlanet(0, planetId, 1);
                     //  2) WRITE the ref-free survey state (attribute bits + resource scan flags) BEFORE the
                     //     completion event. With no flora/fauna on these bodies this reaches a genuine 100%.
@@ -1165,8 +1543,9 @@ namespace Engine
                     //     once the deferred create has flushed.
                     if (IsPlanetFullyMarked(planetId))
                     {
-                        NotifySurveyProgress(planetId);
-                        ++firedInFrame;
+                        if (NotifySurveyProgress(planetId, before, "BarrenSweep", /*quiet=*/true) ==
+                            SurveyNotify::kCalled)
+                            ++firedInFrame;
                     }
                     else
                     {
@@ -1265,6 +1644,23 @@ namespace Engine
     // Deferring CompleteSurvey out of the active-scanner state avoids a race
     // between PlaceAtMe and the scanner UI's ref-list rendering.
     inline std::atomic<bool> g_pendingCompleteSurvey {false};
+
+    // Hand Scanner toggle "known off" back-off (review L3). The scan hook fires on EVERY scan tick and
+    // used to dispatch a Papyrus call each time just to read the toggle (and, with the mod's ESM
+    // disabled, log an error each time). Papyrus now reports "toggle is off / unresolved" here and
+    // the hook skips dispatching until this steady_clock time (ms). Deliberately a short TTL, not a
+    // cache: a stale "off" can only suppress auto-complete for kToggleOffBackoffMs, and the session
+    // poller clears it at once when the Pause/Settings menu or a loading screen closes — the only
+    // places the toggle can change.
+    inline std::atomic<std::int64_t> g_handToggleOffUntilMs {0};
+    constexpr std::int64_t           kToggleOffBackoffMs = 10'000;
+
+    inline std::int64_t SteadyNowMs()
+    {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    }
 
     // Countdowns owned by the poller (main-thread-only writes). Grace periods
     // from flag-set to actually running the dispatch, so the scanner UI has time
@@ -1792,27 +2188,55 @@ namespace Engine
         spdlog::info("ResolveOffsets: bound {} address-library relocations (direct RVA, no IDDB)", kRelocIdCount);
     }
 
-    // Patch the scanner's per-species required-count GMSTs so each individual scan
-    // counts as a full completion. Matches the "Instant Scan" mod's approach (Nexus
-    // mods/759) — just two SetGS calls, no ESM, no CCR dependency.
+    // Opt-in "Instant Scan" (Settings > Gameplay, GPOF 0x80E, default OFF): one hand scan completes a
+    // species. Implemented as the scanner's per-species required-count GMSTs
+    // (iHandScanner{Animal,Plants}CountBase); the engine derives the required count from them (minus
+    // the Scanning / Zoology / Botany reductions, clamped to >= 1 — ID_69506 / ID_69507).
     //
-    // Without this: the engine requires N scans per species (N varies — often 6)
-    // before marking the species complete. Our CompleteSurvey post-scan flag-flip
-    // usually overrides that anyway by bumping the flag past any threshold, but
-    // species that slip through our iteration (rare spawns, sub-biomes not returned
-    // by GetBiomeFlora/GetBiomeActors) still cap at whatever natural scan count
-    // the player reached. Setting the threshold to 1 closes that gap.
-    void ApplyInstantScanGameSettings()
+    // NOT applied unconditionally any more: the old always-on override silently changed VANILLA hand
+    // scanning for every player, even with every toggle off — a side effect. The Hand Scanner
+    // auto-complete toggle doesn't need it either (the scan hook fires on the first scan tick, before
+    // any species completes). So: capture the loaded values ONCE at kPostDataLoad (the values the
+    // master files authored — vanilla, or whatever a load-order mod set), and SetInstantScan() applies
+    // 1/1 only while the toggle is on, restoring the captured values when it is off.
+    inline std::int32_t g_vanillaAnimalScanCount {-1};  // -1 = not captured (setting missing)
+    inline std::int32_t g_vanillaPlantScanCount {-1};
+    inline bool         g_instantScanApplied {false};
+
+    void CaptureVanillaScanCounts()
     {
         auto* settings = RE::GameSettingCollection::GetSingleton();
         if (!settings)
         {
-            spdlog::warn("ApplyInstantScanGameSettings: GameSettingCollection singleton null");
+            spdlog::warn("CaptureVanillaScanCounts: GameSettingCollection singleton null — Instant Scan unavailable");
             return;
         }
-        const bool animalOk = settings->SetSetting<std::int32_t>("iHandScannerAnimalCountBase", 1);
-        const bool plantOk  = settings->SetSetting<std::int32_t>("iHandScannerPlantsCountBase", 1);
-        spdlog::info("ApplyInstantScanGameSettings: animal={} plants={}", animalOk, plantOk);
+        g_vanillaAnimalScanCount = settings->GetSetting<std::int32_t>("iHandScannerAnimalCountBase", -1);
+        g_vanillaPlantScanCount  = settings->GetSetting<std::int32_t>("iHandScannerPlantsCountBase", -1);
+        spdlog::info("CaptureVanillaScanCounts: iHandScannerAnimalCountBase={} iHandScannerPlantsCountBase={}",
+                     g_vanillaAnimalScanCount, g_vanillaPlantScanCount);
+    }
+
+    // Apply (on) or restore (off) the scan-count GMSTs. Idempotent: logs and writes only on a change.
+    // Returns true when the requested state is in effect.
+    bool SetInstantScan(bool enabled)
+    {
+        if (g_vanillaAnimalScanCount < 0 || g_vanillaPlantScanCount < 0)
+            return false;  // never captured -> never touch the settings
+        if (enabled == g_instantScanApplied)
+            return true;
+        auto* settings = RE::GameSettingCollection::GetSingleton();
+        if (!settings)
+            return false;
+        const std::int32_t animal = enabled ? 1 : g_vanillaAnimalScanCount;
+        const std::int32_t plants = enabled ? 1 : g_vanillaPlantScanCount;
+        const bool animalOk = settings->SetSetting<std::int32_t>("iHandScannerAnimalCountBase", animal);
+        const bool plantOk  = settings->SetSetting<std::int32_t>("iHandScannerPlantsCountBase", plants);
+        if (animalOk && plantOk)
+            g_instantScanApplied = enabled;
+        spdlog::info("SetInstantScan: {} -> animal={} plants={} (ok={}/{})", enabled ? "ON" : "OFF (vanilla)", animal,
+                     plants, animalOk, plantOk);
+        return animalOk && plantOk;
     }
 }  // namespace Engine
 
@@ -1959,15 +2383,25 @@ namespace Papyrus
                          remapped, nocanon, it->second.size(), planetId);
         }
 
-        const auto n = Engine::MarkEsmSpeciesForPlanet(planetId, speciesKind);
+        // Survey totals BEFORE the species writes: if these writes tip the planet to 100%, the check
+        // below fires survey-complete here; TestBuildArray then sees an already-complete planet and
+        // does not fire again (and vice versa if the marker build is what tips it).
+        const auto before = Engine::ReadSurveyTotals(planetId);
+        const auto n      = Engine::MarkEsmSpeciesForPlanet(planetId, speciesKind);
         spdlog::debug("TestDirectGreen: planetId=0x{:08X} kind={} -> +0x21 written (canonical key) for {} species",
                       planetId, static_cast<std::int32_t>(speciesKind), n);
+        if (n > 0)
+            Engine::NotifySurveyProgress(planetId, before, "SpeciesScan");
         return n;
     }
 
     // Production species green step 2 (historical name). Builds slot+0x08 marker arrays from
-    // Esm::GetSpeciesMarkers (+ actor markers), with slot-recover, idempotent skip, and universal
-    // fallback. Call after TestDirectGreen so +0x21 and +0x08 land on the same key. Returns slots built.
+    // Esm::GetSpeciesMarkers + actor markers + the PERK-GATED markers the player's perks unlock (what a
+    // real hand scan evaluates against PlayerRef — HandScannerAnyDomesticate 0x002634BD here is what the
+    // outpost Greenhouse / Animal Husbandry lists test). APPEND-ONLY: a slot that already holds markers
+    // keeps them and gains only the missing ones, so re-running a completion on a planet an older version
+    // completed (no perk markers) upgrades it in place. Written under the canonical key AND, where it
+    // differs, the raw species FormID key. Call after TestDirectGreen. Returns slots changed.
     // `kind`: 0=both, 1=flora, 2=fauna (Papyrus contract — see Engine::SpeciesKind).
     std::int32_t TestBuildArray(std::monostate, RE::TESForm* planetForm, std::int32_t kind)
     {
@@ -1985,22 +2419,76 @@ namespace Papyrus
         }
         const auto base    = reinterpret_cast<std::uintptr_t>(subobj);
         const auto hashmap = base + Engine::kSpeciesHashmapOff;
-        auto       hashEnd = *reinterpret_cast<std::uint64_t*>(base + Engine::kSpeciesHashEndOff);   // re-read after a slot recreate
-        auto       slots   = *reinterpret_cast<std::uintptr_t*>(base + Engine::kSpeciesSlotsPtrOff);  // (a recreate can grow/rehash the map)
         const auto& m  = Esm::GetPlanetSpecies();
         const auto  it = m.find(planetId);
         if (it == m.end())
             return 0;
 
-        const auto speciesKind = Engine::ToSpeciesKind(kind);
+        // Engine survey totals BEFORE this call's writes (see the survey check at the end).
+        const auto surveyBefore = Engine::ReadSurveyTotals(planetId);
+        const auto speciesKind  = Engine::ToSpeciesKind(kind);
+        // The player's gating-perk ranks, read ONCE per planet (same test a live scan makes on PlayerRef).
+        const auto playerPerks = Engine::GetPlayerGatingPerks();
 
-        // Marker source: Esm::GetSpeciesMarkers — the per-species slot+0x08 set derived PURELY from
-        // Starfield.esm (no game, no visiting, no live instance), so fauna greens remotely. Fauna resolves
-        // its temperament X via NPC_->OBTS->temperament OMOD->NKEY->FLST 0x00160C97; flora gets a 4-marker
-        // skeleton with per-species reproduction (PRPS) + the >=3-biome 5th marker. Unknown forms come back
-        // empty -> left blue. A species is recovered (not left silently blue) when its slot doesn't resolve
-        // or the derivation returns nothing; each per-species outcome logs at INFO.
-        int built = 0, slotMiss = 0, fallbackUsed = 0, alreadyComplete = 0;
+        // Resolve (re-creating via the engine path if missing) the slot for `key`; 0 if unresolved.
+        // Slots/hashEnd are re-read every time: a recreate can grow/rehash the map (the engine moves
+        // entries, so earlier slots' data survives; each key re-resolves its own slot -> no stale write).
+        const auto resolveSlot = [&](std::uint32_t key) -> std::uintptr_t {
+            for (int attempt = 0; attempt < 2; ++attempt)
+            {
+                const auto hashEnd = *reinterpret_cast<std::uint64_t*>(base + Engine::kSpeciesHashEndOff);
+                const auto slots   = *reinterpret_cast<std::uintptr_t*>(base + Engine::kSpeciesSlotsPtrOff);
+                const auto idx     = Engine::HashSpeciesSlot(hashmap, &key);
+                if (idx != hashEnd && slots)
+                    return slots + idx * Engine::kSpeciesSlotStride;
+                if (attempt == 0)  // missing -> create via the SAME engine path (no hand allocator poke)
+                    Engine::MarkSpeciesScannedForPlanet(planetId, key, Engine::kDefaultScanDelta, subobj);
+            }
+            return 0;
+        };
+
+        enum class Write { kNone, kBuilt, kAppended };
+        // Append every marker in `markers` the slot does not already hold (engine grow path). A slot
+        // whose array header is malformed is reset first (the only case we touch the header).
+        const auto writeSlot = [&](std::uintptr_t slotAddr, const std::vector<std::uint32_t>& markers,
+                                   std::size_t& added) -> Write {
+            added               = 0;
+            const auto arrBegin = *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrBeginOff);
+            const auto arrEnd   = *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrEndOff);
+            const bool empty    = arrBegin == 0 || arrEnd == arrBegin;
+            const bool valid    = (arrBegin == 0 && arrEnd == 0) ||
+                               (arrBegin != 0 && arrEnd >= arrBegin && (arrEnd - arrBegin) <= Engine::kMaxSpeciesAttrBytes &&
+                                ((arrEnd - arrBegin) % 4) == 0);
+            std::vector<std::uint32_t> have;
+            if (!valid)
+            {
+                *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrBeginOff) = 0;
+                *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrEndOff)   = 0;
+                *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrCapOff)   = 0;
+            }
+            else if (!empty)
+            {
+                const auto* p = reinterpret_cast<const std::uint32_t*>(arrBegin);
+                have.assign(p, p + (arrEnd - arrBegin) / 4);
+            }
+            for (const auto id : markers)
+            {
+                if (std::find(have.begin(), have.end(), id) != have.end())
+                    continue;
+                Engine::PushSpeciesAttr(slotAddr, id);
+                have.push_back(id);
+                ++added;
+            }
+            if (added == 0)
+                return Write::kNone;
+            return (empty || !valid) ? Write::kBuilt : Write::kAppended;
+        };
+
+        // Marker source: Esm::GetSpeciesMarkers — the per-species slot+0x08 set derived PURELY from the
+        // loaded plugin files (no game, no visiting, no live instance), so fauna greens remotely. A species
+        // is recovered (not left silently blue) when its slot doesn't resolve or the derivation returns
+        // nothing; each per-species outcome logs.
+        int built = 0, appended = 0, slotMiss = 0, fallbackUsed = 0, alreadyComplete = 0, perkSpecies = 0;
         for (const auto sf : it->second)
         {
             if (!Engine::SpeciesMatchesKind(sf, speciesKind))
@@ -2013,29 +2501,11 @@ namespace Papyrus
             std::uint32_t key = Engine::CanonicalFormId(form);
             if (key == 0)
                 key = sf;
-            auto idx = Engine::HashSpeciesSlot(hashmap, &key);
-            if (idx == hashEnd || !slots)
-            {
-                // (a) Slot missing — TestDirectGreen's create for this key did not land, or the map moved.
-                // Re-create it via the SAME engine path (no hand allocator poke), then re-read the possibly
-                // grown/rehashed slots/hashEnd and re-resolve. Earlier slots' data survives a rehash (the
-                // engine moves entries), and each species re-resolves its own slot, so no stale write.
-                Engine::MarkSpeciesScannedForPlanet(planetId, key, Engine::kDefaultScanDelta, subobj);
-                hashEnd = *reinterpret_cast<std::uint64_t*>(base + Engine::kSpeciesHashEndOff);
-                slots   = *reinterpret_cast<std::uintptr_t*>(base + Engine::kSpeciesSlotsPtrOff);
-                idx     = Engine::HashSpeciesSlot(hashmap, &key);
-                if (idx == hashEnd || !slots)
-                {
-                    ++slotMiss;
-                    spdlog::info("TestBuildArray: species 0x{:08X} key 0x{:08X} SLOT-MISS (unresolved after recreate) -> left blue", sf, key);
-                    continue;
-                }
-            }
-            const auto slotAddr = slots + idx * Engine::kSpeciesSlotStride;
 
             // Compute the FULL expected marker set for this species FIRST (before touching the slot).
-            std::vector<std::uint32_t> markers    = Esm::GetSpeciesMarkers(sf, planetId);
-            const auto                 actorMark  = Esm::GetSpeciesActorMarkers(sf);
+            std::vector<std::uint32_t> markers   = Esm::GetSpeciesMarkers(sf, planetId);
+            const auto                 actorMark = Esm::GetSpeciesActorMarkers(sf);
+            const auto                 perkMark  = Esm::GetSpeciesPerkMarkers(sf, playerPerks, planetId);
             markers.insert(markers.end(), actorMark.begin(), actorMark.end());
             if (markers.empty())
             {
@@ -2046,45 +2516,114 @@ namespace Papyrus
                 ++fallbackUsed;
                 spdlog::info("TestBuildArray: species 0x{:08X} had NO esm-derived markers -> FALLBACK universal set (would have been blue)", sf);
             }
+            for (const auto id : perkMark)
+                if (std::find(markers.begin(), markers.end(), id) == markers.end())
+                    markers.push_back(id);
+            if (!perkMark.empty())
+                ++perkSpecies;
 
-            // IDEMPOTENT GREEN: if this slot is ALREADY complete — scan-flag set AND its marker array
-            // already holds the full expected marker count — leave it untouched. Re-writing a
-            // complete species is the clobber source: the clear below momentarily EMPTIES the array, and on a
-            // loaded creature the engine can reconcile a marker away (e.g. Abilities) in that window ->
-            // green flips to blue. So only (re)build species that are MISSING or INCOMPLETE; never re-touch
-            // one that is already correct. (Pairs with skipping DiscoverPlanetEntry on the current planet.)
-            const auto flagByte = *reinterpret_cast<std::uint8_t*>(slotAddr + Engine::kSpeciesSlotScanFlagOff);
-            const auto arrBegin = *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrBeginOff);
-            const auto arrEnd   = *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrEndOff);
-            const std::size_t curCount =
-                (arrBegin != 0 && arrEnd > arrBegin && (arrEnd - arrBegin) <= Engine::kMaxSpeciesAttrBytes)
-                    ? (arrEnd - arrBegin) / 4
-                    : 0;
-            if (flagByte != 0 && curCount == markers.size())
+            // Canonical key (the outline) first, then the raw species FormID key when it differs (the id
+            // a scanned form's own formID resolves to — what the outpost unlock test ID_83042 looks up).
+            const std::uint32_t keys[2] = {key, sf};
+            const int           nKeys   = (sf != key) ? 2 : 1;
+            Write               result  = Write::kNone;
+            bool                anySlot = false;
+            for (int k = 0; k < nKeys; ++k)
             {
-                ++alreadyComplete;
-                continue;  // already green with the full set — do NOT re-write it
+                const auto slotAddr = resolveSlot(keys[k]);
+                if (!slotAddr)
+                {
+                    spdlog::info("TestBuildArray: species 0x{:08X} key 0x{:08X} SLOT-MISS (unresolved after recreate){}",
+                                 sf, keys[k], k == 0 ? " -> left blue" : "");
+                    continue;
+                }
+                anySlot = true;
+                // IDEMPOTENT: never clear a slot that already holds markers — re-writing a complete species
+                // was the clobber source (an emptied array on a loaded creature can be reconciled away).
+                // Only the MISSING markers are appended; a fully-populated slot is left untouched.
+                std::size_t added = 0;
+                const auto  w     = writeSlot(slotAddr, markers, added);
+                if (w == Write::kBuilt)
+                    result = Write::kBuilt;
+                else if (w == Write::kAppended && result == Write::kNone)
+                    result = Write::kAppended;
+                if (added)
+                    spdlog::debug("TestBuildArray: 0x{:08X} key 0x{:08X} +{} of {} markers ({} actor, {} perk)",
+                                  sf, keys[k], added, markers.size(), actorMark.size(), perkMark.size());
             }
-
-            // Missing/incomplete -> clear the (stale/partial) marker array and write the full set cleanly.
-            *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrBeginOff) = 0;
-            *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrEndOff)   = 0;
-            *reinterpret_cast<std::uintptr_t*>(slotAddr + Engine::kSpeciesSlotArrCapOff)   = 0;
-            for (const auto id : markers)
-                Engine::PushSpeciesAttr(slotAddr, id);
-            spdlog::debug("TestBuildArray: 0x{:08X} {} markers ({} actor) (first=0x{:08X})",
-                         sf, markers.size(), actorMark.size(), markers[0]);
-            ++built;
+            if (!anySlot)
+                ++slotMiss;
+            else if (result == Write::kBuilt)
+                ++built;
+            else if (result == Write::kAppended)
+                ++appended;
+            else
+                ++alreadyComplete;
         }
-        spdlog::info("TestBuildArray: planet 0x{:08X} kind={} -> {} (re)built, {} already-complete (skipped), {} slot-miss, {} marker-fallback",
-                     planetId, static_cast<std::int32_t>(speciesKind), built, alreadyComplete, slotMiss, fallbackUsed);
-        // Fire the survey recompute (ID_97853) now the planet's +0x21/+0x08 state is written, so its
-        // survey %, the star map and the Survey Data slate update — but ONLY if we actually (re)built a
-        // slot this call. When nothing changed (all species already green, built == 0), re-firing the
-        // complete event would inflate the game's Planets Fully Surveyed stat (it is not deduped).
-        if (built > 0)
-            Engine::NotifySurveyProgress(planetId);
-        return built;
+        spdlog::info("TestBuildArray: planet 0x{:08X} kind={} -> {} built, {} upgraded (markers appended), {} already-complete, "
+                     "{} slot-miss, {} marker-fallback, {} with perk markers ({} gating perks held)",
+                     planetId, static_cast<std::int32_t>(speciesKind), built, appended, alreadyComplete, slotMiss,
+                     fallbackUsed, perkSpecies, playerPerks.size());
+        // Run the game's survey check (ID_97853) now the planet's +0x21/+0x08 state is written. Whether
+        // survey-complete fires is decided by the ENGINE's totals, not by `built`: the old "only if a
+        // slot was built from empty" rule skipped the event when every species already held markers
+        // from a partial hand scan (M1), and fired it again on a complete planet whenever a raw-id
+        // slot was created (M2). An already-complete planet is skipped inside NotifySurveyProgress.
+        Engine::NotifySurveyProgress(planetId, surveyBefore, "SpeciesMarkers");
+        return built + appended;
+    }
+
+    // Papyrus _SyncInstantScan() hands the "Instant Scan" toggle value here (fail-closed: an unresolved
+    // toggle arrives as false). Only sets two GMSTs — no knowledge-DB / run-cache access, so no run gate.
+    bool SetInstantScan(std::monostate, bool enabled)
+    {
+        return Engine::SetInstantScan(enabled);
+    }
+
+    // PURE: Papyrus CompleteSurveyIfEnabled calls this when the Hand Scanner toggle reads off (or its
+    // form did not resolve), so the scan hook stops dispatching for a short back-off (review L3). Only
+    // touches our own atomic.
+    void NoteHandScannerToggleOff(std::monostate)
+    {
+        Engine::g_handToggleOffUntilMs.store(Engine::SteadyNowMs() + Engine::kToggleOffBackoffMs,
+                                             std::memory_order_release);
+    }
+
+    // Survey-mission exclusion list for the barren enumeration (review H2) — see g_excludedPlanetForms.
+    // PURE: only our own vector + mutex.
+    void ClearExcludedPlanets(std::monostate)
+    {
+        std::lock_guard lock(Engine::g_excludedMtx);
+        Engine::g_excludedPlanetForms.clear();
+    }
+
+    void ExcludePlanet(std::monostate, RE::TESForm* planet)
+    {
+        if (!planet)
+            return;
+        const auto formId = planet->GetFormID();
+        std::lock_guard lock(Engine::g_excludedMtx);
+        auto& list = Engine::g_excludedPlanetForms;
+        if (list.size() >= Engine::kMaxExcludedPlanets || std::find(list.begin(), list.end(), formId) != list.end())
+            return;
+        list.push_back(formId);
+        spdlog::info("ExcludePlanet: planet form 0x{:08X} will be left out of this barren run (accepted survey "
+                     "mission target)",
+                     formId);
+    }
+
+    // True when the plugin-file galaxy data loaded well enough to classify barren vs living worlds
+    // (review M6). The barren / galaxy commands refuse with a visible message when this is false —
+    // sweeping with an empty species map would treat every living world as barren.
+    bool IsGalaxyDataUsable(std::monostate)
+    {
+        const auto health = Esm::GetParseHealth();
+        if (!health.Usable())
+            spdlog::error("IsGalaxyDataUsable: NO — parse completed={}, base master {}, {}/{} plugin files read, "
+                          "{} life planets",
+                          health.completed, health.baseFailed ? "FAILED" : "ok", health.sourcesParsed,
+                          health.sourcesTotal, health.planets);
+        return health.Usable();
     }
 
     // Queue a deferred CompleteSurvey dispatch. The scan-hook path calls this
@@ -2295,12 +2834,12 @@ namespace Papyrus
         // touched species when it should not"). Write is idempotent; the survey-complete event fires
         // ONLY on first completion — re-firing on an already-complete planet inflates the game's
         // Planets Fully Surveyed stat (it is not deduped).
-        const bool wasComplete = Engine::IsPlanetFullyMarked(planetId);
-        const auto n           = Engine::WritePlanetSurveyState(planetId, d, /*includeSpecies=*/false);
-        if (!wasComplete)
-            Engine::NotifySurveyProgress(planetId);
+        const auto before = Engine::ReadSurveyTotals(planetId);  // the ENGINE's totals, pre-write
+        const auto n      = Engine::WritePlanetSurveyState(planetId, d, /*includeSpecies=*/false);
+        const auto fired  = Engine::NotifySurveyProgress(planetId, before, "Resources");
         spdlog::debug("MarkResourcesForPlanet: planet=0x{:08X} planetId=0x{:08X} delta={} -> marked={}{}",
-                     planetForm->GetFormID(), planetId, d, n, wasComplete ? " (already complete, no re-fire)" : "");
+                     planetForm->GetFormID(), planetId, d, n,
+                     fired == Engine::SurveyNotify::kSkippedAlreadyComplete ? " (already complete, no re-fire)" : "");
         return n;
     }
 
@@ -2388,6 +2927,7 @@ namespace Papyrus
             // its own completion event; `nowComplete` is the post-write re-check (same predicate
             // Phase 1 gates its in-frame fire on).
             const bool wasComplete = Engine::IsPlanetFullyMarked(planetId);
+            const auto before      = Engine::ReadSurveyTotals(planetId);  // engine totals, pre-write
             // A straggler whose Phase 1 body faulted BEFORE its ScanCompletePlanet call has NO
             // knowledge entry at all — the restamp below would silently no-op through every retry
             // pass (unrecoverable this run). If the entry is still missing, run the same engine
@@ -2412,7 +2952,7 @@ namespace Papyrus
                 v.erase(std::remove(v.begin(), v.end(), static_cast<std::uint32_t>(formId)), v.end());
             }
             if (!wasComplete && nowComplete)
-                Engine::NotifySurveyProgress(planetId);
+                Engine::NotifySurveyProgress(planetId, before, "BarrenFinalize", /*quiet=*/true);
             {
                 const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                                     std::chrono::steady_clock::now() - t0)
@@ -2735,149 +3275,186 @@ namespace Papyrus
         }
         auto* ivm = static_cast<RE::BSScript::IVirtualMachine*>(vm);
 
+        // THREADING (review M5). The game binds its own knowledge-database writers — Planet.SetTraitKnown
+        // (-> ID_52155) and ObjectReference.SetScanned (-> ID_52157) — as NOT callable from tasklets
+        // (verified at their bind sites: no SetCallableFromTasklets call), so the VM runs them at its
+        // sync point instead of on a Papyrus tasklet thread. Every native of ours used to be bound
+        // tasklet-callable, which put our direct database writes on script worker threads, where the
+        // game never writes it. kEngineThread binds the natives that touch engine state (knowledge DB,
+        // form map, game settings) exactly like the vanilla writers; kAnyThread stays on the natives
+        // that only touch OUR OWN state (logging, the run gate, index accessors over our caches), which
+        // sit in hot Papyrus loops and are internally synchronized.
+        // Evidence in the log: the pattern prints [thread id]; engine-thread natives' lines should carry
+        // the same id as the poller's lines (e.g. "Re-bound Papyrus natives ...").
+        static const std::optional<bool> kEngineThread {false};
+        static const std::optional<bool> kAnyThread {true};
+
         // DebugLog / DebugLogError / CategoryEnabled / CategoriesValid are PURE (string parse /
         // logging, no engine pointers) — bound un-gated so a DEGRADED session (fault latch) still
         // parses categories and reports failures honestly. (When offsets are invalid, Register is
         // never called at all — nothing is bound.)
         ivm->BindNativeMethod(
-            "CompletePlanetSurveyNative"sv, "DebugLog"sv, CPS_GUARDED_PURE(DebugLog), std::optional<bool> {true}, false);
+            "CompletePlanetSurveyNative"sv, "DebugLog"sv, CPS_GUARDED_PURE(DebugLog), kAnyThread, false);
 
         ivm->BindNativeMethod(
-            "CompletePlanetSurveyNative"sv, "DebugLogError"sv, CPS_GUARDED_PURE(DebugLogError), std::optional<bool> {true}, false);
+            "CompletePlanetSurveyNative"sv, "DebugLogError"sv, CPS_GUARDED_PURE(DebugLogError), kAnyThread, false);
 
         ivm->BindNativeMethod(
-            "CompletePlanetSurveyNative"sv, "IsDebugBuild"sv, CPS_GUARDED_PURE(IsDebugBuild), std::optional<bool> {true}, false);
+            "CompletePlanetSurveyNative"sv, "IsDebugBuild"sv, CPS_GUARDED_PURE(IsDebugBuild), kAnyThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "MarkTraitKnownForPlanet"sv, CPS_GUARDED(MarkTraitKnownForPlanet),
-            std::optional<bool> {true}, false);
+            kEngineThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "TestDirectGreen"sv, CPS_GUARDED(TestDirectGreen),
-            std::optional<bool> {true}, false);
+            kEngineThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "TestBuildArray"sv, CPS_GUARDED(TestBuildArray),
-            std::optional<bool> {true}, false);
+            kEngineThread, false);
+
+        ivm->BindNativeMethod(
+            "CompletePlanetSurveyNative"sv, "SetInstantScan"sv, CPS_GUARDED(SetInstantScan),
+            kEngineThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "MarkResourcesForPlanet"sv, CPS_GUARDED(MarkResourcesForPlanet),
-            std::optional<bool> {true}, false);
+            kEngineThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "DiscoverPlanetEntry"sv, CPS_GUARDED(DiscoverPlanetEntry),
-            std::optional<bool> {true}, false);
+            kEngineThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "EnumerateLifePlanets"sv, CPS_GUARDED(EnumerateLifePlanets),
-            std::optional<bool> {true}, false);
+            kEngineThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "GetLifePlanetFormIdAt"sv, CPS_GUARDED(GetLifePlanetAt),
-            std::optional<bool> {true}, false);
+            kAnyThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "EnumerateBarrenPlanets"sv, CPS_GUARDED(EnumerateBarrenPlanets),
-            std::optional<bool> {true}, false);
+            kEngineThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "GetBarrenPlanetFormIdAt"sv, CPS_GUARDED(GetBarrenPlanetAt),
-            std::optional<bool> {true}, false);
+            kAnyThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "EnumerateSystemPlanets"sv, CPS_GUARDED(EnumerateSystemPlanets),
-            std::optional<bool> {true}, false);
+            kEngineThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "GetSystemPlanetFormIdAt"sv, CPS_GUARDED(GetSystemPlanetAt),
-            std::optional<bool> {true}, false);
+            kAnyThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "CategoryEnabled"sv, CPS_GUARDED_PURE(CategoryEnabled),
-            std::optional<bool> {true}, false);
+            kAnyThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "CategoriesValid"sv, CPS_GUARDED_PURE(CategoriesValid),
-            std::optional<bool> {true}, false);
+            kAnyThread, false);
 
         ivm->BindNativeMethod(
-            "CompletePlanetSurveyNative"sv, "QueueCompleteSurvey"sv, CPS_GUARDED(QueueCompleteSurvey), std::optional<bool> {true}, false);
+            "CompletePlanetSurveyNative"sv, "QueueCompleteSurvey"sv, CPS_GUARDED(QueueCompleteSurvey), kAnyThread, false);
 
         ivm->BindNativeMethod(
-            "CompletePlanetSurveyNative"sv, "CancelPendingAutoComplete"sv, CPS_GUARDED(CancelPendingAutoComplete), std::optional<bool> {true}, false);
+            "CompletePlanetSurveyNative"sv, "CancelPendingAutoComplete"sv, CPS_GUARDED(CancelPendingAutoComplete), kAnyThread, false);
+
+        // PURE: only our own atomic (the scan hook's toggle-off back-off).
+        ivm->BindNativeMethod(
+            "CompletePlanetSurveyNative"sv, "NoteHandScannerToggleOff"sv, CPS_GUARDED_PURE(NoteHandScannerToggleOff), kAnyThread, false);
+
+        ivm->BindNativeMethod(
+            "CompletePlanetSurveyNative"sv, "IsGalaxyDataUsable"sv, CPS_GUARDED(IsGalaxyDataUsable), kAnyThread, false);
+
+        // H2: the barren run's survey-mission exclusion list. Clear is PURE (own vector); Exclude reads
+        // one form id off the passed form.
+        ivm->BindNativeMethod(
+            "CompletePlanetSurveyNative"sv, "ClearExcludedPlanets"sv, CPS_GUARDED_PURE(ClearExcludedPlanets), kAnyThread, false);
+
+        ivm->BindNativeMethod(
+            "CompletePlanetSurveyNative"sv, "ExcludePlanet"sv, CPS_GUARDED(ExcludePlanet), kAnyThread, false);
 
         // PURE (issue #13): TryBeginRun/EndRun/IsRunActive only touch our own gate state — no engine
         // pointers — and EndRun in particular MUST stay callable in a DEGRADED session (see its
         // comment) or a fault mid-run would leave the re-entrancy gate stuck for the whole session.
         ivm->BindNativeMethod(
-            "CompletePlanetSurveyNative"sv, "TryBeginRun"sv, CPS_GUARDED_PURE(TryBeginRun), std::optional<bool> {true}, false);
+            "CompletePlanetSurveyNative"sv, "TryBeginRun"sv, CPS_GUARDED_PURE(TryBeginRun), kAnyThread, false);
 
         ivm->BindNativeMethod(
-            "CompletePlanetSurveyNative"sv, "EndRun"sv, CPS_GUARDED_PURE(EndRun), std::optional<bool> {true}, false);
+            "CompletePlanetSurveyNative"sv, "EndRun"sv, CPS_GUARDED_PURE(EndRun), kAnyThread, false);
 
         ivm->BindNativeMethod(
-            "CompletePlanetSurveyNative"sv, "IsRunActive"sv, CPS_GUARDED_PURE(IsRunActive), std::optional<bool> {true}, false);
+            "CompletePlanetSurveyNative"sv, "IsRunActive"sv, CPS_GUARDED_PURE(IsRunActive), kAnyThread, false);
 
         // PURE (issue #12 review): these only read our own atomics — no engine pointers — and they
         // report hook status, so they must answer honestly even in a DEGRADED session. CPS_GUARDED
         // would return false when g_degraded latches, which Papyrus would mis-attribute to a
         // sig-scan miss.
         ivm->BindNativeMethod(
-            "CompletePlanetSurveyNative"sv, "IsHandScannerHookInstalled"sv, CPS_GUARDED_PURE(IsHandScannerHookInstalled), std::optional<bool> {true}, false);
+            "CompletePlanetSurveyNative"sv, "IsHandScannerHookInstalled"sv, CPS_GUARDED_PURE(IsHandScannerHookInstalled), kAnyThread, false);
 
         ivm->BindNativeMethod(
-            "CompletePlanetSurveyNative"sv, "IsOrbitalScannerHookInstalled"sv, CPS_GUARDED_PURE(IsOrbitalScannerHookInstalled), std::optional<bool> {true}, false);
+            "CompletePlanetSurveyNative"sv, "IsOrbitalScannerHookInstalled"sv, CPS_GUARDED_PURE(IsOrbitalScannerHookInstalled), kAnyThread, false);
 
         ivm->BindNativeMethod(
-            "CompletePlanetSurveyNative"sv, "GetGalaxyScanPlanetFormId"sv, CPS_GUARDED(GetGalaxyScanPlanetFormId), std::optional<bool> {true}, false);
+            "CompletePlanetSurveyNative"sv, "GetGalaxyScanPlanetFormId"sv, CPS_GUARDED(GetGalaxyScanPlanetFormId), kAnyThread, false);
 
         ivm->BindNativeMethod(
-            "CompletePlanetSurveyNative"sv, "QueueStarMapRefresh"sv, CPS_GUARDED(QueueStarMapRefresh), std::optional<bool> {true}, false);
+            "CompletePlanetSurveyNative"sv, "QueueStarMapRefresh"sv, CPS_GUARDED(QueueStarMapRefresh), kAnyThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "CompleteAllPlanetsSurveyData"sv, CPS_GUARDED(CompleteAllPlanetsSurveyData),
-            std::optional<bool> {true}, false);
+            kEngineThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "SweepBarrenChunk"sv, CPS_GUARDED(SweepBarrenChunk),
-            std::optional<bool> {true}, false);
+            kEngineThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "GetSweepCompletedCount"sv, CPS_GUARDED(GetSweepCompletedCount),
-            std::optional<bool> {true}, false);
+            kAnyThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "GetSweepPlanetCount"sv, CPS_GUARDED(GetSweepPlanetCount),
-            std::optional<bool> {true}, false);
+            kAnyThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "GetSweepPlanetFormIdAt"sv, CPS_GUARDED(GetSweepPlanetFormIdAt),
-            std::optional<bool> {true}, false);
+            kAnyThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "FinalizeSweptPlanet"sv, CPS_GUARDED(FinalizeSweptPlanet),
-            std::optional<bool> {true}, false);
+            kEngineThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "GetStragglerCount"sv, CPS_GUARDED(GetStragglerCount),
-            std::optional<bool> {true}, false);
+            kAnyThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "GetStragglerFormIdAt"sv, CPS_GUARDED(GetStragglerFormIdAt),
-            std::optional<bool> {true}, false);
+            kAnyThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "ReportSweepFailures"sv, CPS_GUARDED(ReportSweepFailures),
-            std::optional<bool> {true}, false);
+            kEngineThread, false);
 
         ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "GetSweepNotAttemptedCount"sv, CPS_GUARDED(GetSweepNotAttemptedCount),
-            std::optional<bool> {true}, false);
+            kAnyThread, false);
 
-        spdlog::info("Bound Papyrus natives: DebugLog, DebugLogError, IsDebugBuild, MarkTraitKnownForPlanet, TestDirectGreen, TestBuildArray, "
+        spdlog::info("Native threading: knowledge-database / form-map / game-setting natives bound NOT "
+                     "tasklet-callable (like the game's own SetTraitKnown / SetScanned); own-state natives stay "
+                     "tasklet-callable. This line is logged from the binding thread.");
+        spdlog::info("Bound Papyrus natives: DebugLog, DebugLogError, IsDebugBuild, MarkTraitKnownForPlanet, TestDirectGreen, TestBuildArray, SetInstantScan, "
                      "MarkResourcesForPlanet, DiscoverPlanetEntry, EnumerateLifePlanets, GetLifePlanetFormIdAt, "
                      "EnumerateBarrenPlanets, GetBarrenPlanetFormIdAt, EnumerateSystemPlanets, GetSystemPlanetFormIdAt, "
                      "CategoryEnabled, CategoriesValid, QueueCompleteSurvey, CancelPendingAutoComplete, "
+                     "NoteHandScannerToggleOff, IsGalaxyDataUsable, ClearExcludedPlanets, ExcludePlanet, "
                      "TryBeginRun, EndRun, IsRunActive, "
                      "IsHandScannerHookInstalled, IsOrbitalScannerHookInstalled, "
                      "GetGalaxyScanPlanetFormId, QueueStarMapRefresh, "
@@ -2932,6 +3509,10 @@ namespace Hook
             func(ctx);  // call original SurveyCheckNotify (ID_97853)
             if (!Engine::g_offsetsValid.load(std::memory_order_acquire))
                 return;  // feature disabled (bad offsets) — pass through, queue nothing
+            // Toggle recently read as off -> skip the per-scan-tick Papyrus dispatch (review L3).
+            const auto offUntil = Engine::g_handToggleOffUntilMs.load(std::memory_order_acquire);
+            if (offUntil != 0 && Engine::SteadyNowMs() < offUntil)
+                return;
             DispatchPapyrusStatic("CompleteSurveyIfEnabled");
         }
 
@@ -3283,11 +3864,46 @@ namespace Hook
 
             static const RE::BSFixedString kMainMenu {"MainMenu"};
             static const RE::BSFixedString kLoadingMenu {"LoadingMenu"};
+            static const RE::BSFixedString kPauseMenu {"PauseMenu"};
+            static const RE::BSFixedString kSettingsMenu {"SettingsMenu"};
 
             // Main-thread task, so plain statics are fine (no cross-thread access).
             static bool s_prevMainMenuOpen = false;
             static bool s_armed            = true;  // arm on first boot too (one redundant, harmless re-bind)
             static int  s_settle           = 0;
+
+            // Instant Scan toggle sync: Settings are changed from the Pause (or Main) menu, so re-read
+            // the toggle whenever those menus close during gameplay (falling edge; s_armed == false means
+            // this session's natives are bound). The Main-Menu path is covered by the post-load sync
+            // below. If a menu name ever drifts, IsMenuOpen returns false and only the load-time sync
+            // remains (a changed toggle then applies on the next load).
+            static bool s_prevSettingsUiOpen = false;
+            const bool  settingsUiOpen       = ui->IsMenuOpen(kPauseMenu) || ui->IsMenuOpen(kSettingsMenu);
+            if (s_prevSettingsUiOpen && !settingsUiOpen)
+                Engine::g_handToggleOffUntilMs.store(0, std::memory_order_release);  // toggles may have changed
+            if (s_prevSettingsUiOpen && !settingsUiOpen && !s_armed)
+            {
+                spdlog::info("Toggle sync: Pause/Settings menu closed -> re-reading Instant Scan");
+                DispatchPapyrusStatic("_SyncInstantScan");
+            }
+            s_prevSettingsUiOpen = settingsUiOpen;
+
+            // A loading screen closing can mean a DIFFERENT save is now loaded (quickload, or Load from
+            // the Pause menu — neither passes through the Main Menu), so re-read the toggles then too
+            // (review L2). Only while this session's natives are bound (s_armed == false); the
+            // Main-Menu load path syncs after its re-bind below.
+            static bool s_prevLoadingOpen = false;
+            const bool  loadingOpen       = ui->IsMenuOpen(kLoadingMenu);
+            if (s_prevLoadingOpen && !loadingOpen)
+            {
+                Engine::g_handToggleOffUntilMs.store(0, std::memory_order_release);
+                if (!s_armed)
+                {
+                    spdlog::info("Toggle sync: loading screen closed -> re-reading Instant Scan");
+                    DispatchPapyrusStatic("_SyncInstantScan");
+                }
+            }
+            s_prevLoadingOpen = loadingOpen;
 
             const bool mainMenuOpen = ui->IsMenuOpen(kMainMenu);
 
@@ -3308,7 +3924,7 @@ namespace Hook
 
             // Only re-bind once we're truly back in gameplay: Main Menu closed AND
             // the loading screen gone, then settle a beat so VM re-init has finished.
-            if (mainMenuOpen || ui->IsMenuOpen(kLoadingMenu)) {
+            if (mainMenuOpen || loadingOpen) {
                 s_settle = 0;
                 return;
             }
@@ -3319,6 +3935,7 @@ namespace Hook
             s_armed  = false;
             s_settle = 0;
             spdlog::info("Re-bound Papyrus natives for new game session (formless-script relink)");
+            DispatchPapyrusStatic("_SyncInstantScan");  // apply / restore Instant Scan for this save's toggle
         });
         spdlog::info("InstallSessionReRegisterPoller: per-frame session-relink poller registered");
     }
@@ -3467,7 +4084,7 @@ namespace
             Hook::InstallStarMapRefreshHook();  // capture focused planet + panel controller
             Hook::InstallScanSweepPoller();
             Hook::InstallSessionReRegisterPoller();  // re-bind natives after main-menu -> load (formless scripts)
-            Engine::ApplyInstantScanGameSettings();
+            Engine::CaptureVanillaScanCounts();  // Instant Scan is opt-in: applied by _SyncInstantScan per toggle
             spdlog::info("CompletePlanetSurvey initialized");
         }
     }

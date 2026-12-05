@@ -56,6 +56,30 @@ namespace Esm
     // nothing could be read. Cheap on subsequent calls.
     const PlanetSpeciesMap& GetPlanetSpecies();
 
+    // How the one-shot parse went. Callers that decide "this planet has NO life" from ABSENCE in the
+    // species map (the barren sweep) must check this first: an empty or partial map would otherwise
+    // class living worlds as barren.
+    struct ParseHealth
+    {
+        bool        completed {false};   // BuildMap ran to its end (no exception)
+        bool        baseFailed {false};  // the base master (full index 0, Starfield.esm) could not be read
+        std::size_t sourcesTotal {0};
+        std::size_t sourcesParsed {0};
+        std::size_t sourcesFailed {0};
+        std::size_t planets {0};         // life planets in the species map
+
+        // The galaxy's base data is present: safe to classify planets, as long as planets that
+        // belong to a FAILED source are excluded (IsFromFailedSource).
+        [[nodiscard]] bool Usable() const noexcept { return completed && !baseFailed && planets != 0; }
+    };
+    // Triggers the parse if it has not run yet. Returned by value (small).
+    ParseHealth GetParseHealth();
+
+    // True if `runtimeFormId` lies in the runtime FormID space of a source file that could not be
+    // opened / parsed (full: II......, medium: FD II ...., small: FE III...). Such a form's authored
+    // data is unknown to this reader.
+    bool IsFromFailedSource(std::uint32_t runtimeFormId);
+
     // planetFormID -> parent-star id, from the PNDT GNAM(12) subrecord's first u32 — the same id
     // the parent star's STDT DNAM carries (verified: Jemison->AlphaCentauriStar 71456,
     // Akila->CheyenneStar 72432, Kreet->NarionStar 88327). This is what groups bodies into a star
@@ -92,4 +116,31 @@ namespace Esm
     // the LIVE HandScanner shows beyond the per-species slot+0x08 set; the mod writes them too so a
     // remotely-greened creature's panel matches a real scan. Empty for flora / no-ability fauna.
     std::vector<std::uint32_t> GetSpeciesActorMarkers(std::uint32_t speciesFormId);
+
+    // The PERK-GATED catalog markers a real hand scan adds for this species when the player holds the
+    // gating perk — the markers GetSpeciesMarkers deliberately drops. In Starfield.esm these are:
+    //   flora 0x00160C96: HandScannerAnyDomesticate 0x002634BD, HandScannerAnyDiet 0x002634BB
+    //                     (HasKeyword OutpostCanDomesticate 0x002AC11D AND HasPerk Skill_Botany 0x002C5557)
+    //   fauna 0x00160C97: HandScannerAnyDomesticate 0x002634BD (HasKeyword 0x002AC11D AND HasPerk
+    //                     Skill_Zoology 0x002C5552), HandScannerAnyNonLethalHarvest_Display 0x0023E910
+    //                     (HasKeyword 0x002634BC AND HasPerk Skill_Zoology)
+    // Only catalog entries whose condition block contains func 448 HasPerk are considered; each is
+    // evaluated with func 448 = "param1 in playerPerks" and func 560 HasKeyword against the species'
+    // own KWDA plus its OMOD-granted keywords. 0x002634BD in slot+0x08 is EXACTLY what the outpost
+    // Greenhouse / Animal Husbandry candidate lists test (ID_74364 / ID_74417 via ID_83042).
+    // `playerPerks` = runtime FormIDs of the perks the player has at rank >= 1 (only the gating perks
+    // matter). Returns an empty vector for unknown forms or when no gated marker passes.
+    std::vector<std::uint32_t> GetSpeciesPerkMarkers(std::uint32_t                     speciesFormId,
+                                                     const std::vector<std::uint32_t>& playerPerks,
+                                                     std::uint32_t                     planetFormId = 0);
+
+    // Every perk (runtime FormID) a HandScanner catalog condition tests with func 448 HasPerk — the
+    // perks worth checking on the player before calling GetSpeciesPerkMarkers (Skill_Botany /
+    // Skill_Zoology in vanilla). Sorted, de-duplicated; empty if the catalogs failed to parse.
+    std::vector<std::uint32_t> GetCatalogGatingPerks();
+
+    // True if the species' own KWDA or an OMOD-granted keyword includes keywordFormId (runtime ids) —
+    // the keyword set the live engine sees on a spawned ref of this species (e.g. FloraTypeOrganic,
+    // which gates the vanilla scan-complete XP for flora).
+    bool SpeciesHasKeyword(std::uint32_t speciesFormId, std::uint32_t keywordFormId);
 }

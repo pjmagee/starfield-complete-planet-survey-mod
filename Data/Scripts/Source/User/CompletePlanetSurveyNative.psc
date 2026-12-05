@@ -16,6 +16,8 @@ bool Function IsDebugBuild() global native
 
 ; Mark a trait keyword as known for the planet (938333 PlayerKnowledge — the engine's own off-planet
 ; path). Drives survey %, the TRAITS panel and the galaxy map. Fires the trait progress event.
+; FALLBACK ONLY since the H1 fix: MarkTraits now uses the game's own Planet.SetTraitKnown (same engine
+; call) and adds the trait XP + SQ_PlanetTraitDiscovered event the game's script sends.
 bool Function MarkTraitKnownForPlanet(Form akPlanet, Keyword akKeyword) global native
 
 ; GREEN a planet's flora/fauna (step 1 of 2): write the +0x21 scan flag / survey % for every authored
@@ -29,6 +31,10 @@ int Function TestDirectGreen(Form akPlanet, int aiKind) global native
 ; renders PROPERLY green (with info) after a reload — not the half-green a bare flag leaves. Returns
 ; species built. aiKind: 0 = both, 1 = flora (FLOR only), 2 = fauna (NPC_ only).
 int Function TestBuildArray(Form akPlanet, int aiKind) global native
+
+; "Instant Scan" toggle (GPOF 0x80E): true -> one hand scan completes a species (scan-count GMSTs = 1);
+; false -> restores the values captured at load (vanilla scanning). Called only by _SyncInstantScan.
+bool Function SetInstantScan(bool abEnabled) global native
 
 ; RESOURCES category (pure): mark the planet's attribute bits + resource scan flags via the
 ; ID_1016657 aggregator, EXCLUDING flora/fauna (species are greened only by the green path) and
@@ -50,6 +56,22 @@ Function QueueCompleteSurvey() global native
 ; explicit category command (e.g. CompletePlanet "traits") is not overridden by a queued
 ; _AutoCompleteCurrentPlanet -> CompletePlanet("all") from an earlier real scan.
 Function CancelPendingAutoComplete() global native
+
+; Tell the scan hook the Hand Scanner toggle just read as OFF (or did not resolve). The hook then
+; skips its per-scan-tick Papyrus dispatch for ~10 seconds; the C++ poller clears the back-off the
+; moment the Pause/Settings menu or a loading screen closes, so a changed toggle applies at once.
+Function NoteHandScannerToggleOff() global native
+
+; True when the plugin-file galaxy data (planet -> flora/fauna map) loaded well enough to tell barren
+; worlds from living ones. False = Starfield.esm could not be read or the parse failed: the barren /
+; galaxy sweeps must refuse, because "not in the map" would otherwise read as "lifeless".
+bool Function IsGalaxyDataUsable() global native
+
+; Planets the barren enumeration (the resources sweep AND the barren trait pass) must leave out this
+; run — the target planets of accepted mission-board survey missions (review H2). Clear, then add,
+; at the start of every barren run; the list is native-side because the barren sweep runs in C++.
+Function ClearExcludedPlanets() global native
+Function ExcludePlanet(Form akPlanet) global native
 
 ; Issue #13 — re-entrancy gate. The native-side caches consumed BY INDEX across many frames
 ; (the chunked barren sweep, the barren/life finalize passes) are not safe under a second

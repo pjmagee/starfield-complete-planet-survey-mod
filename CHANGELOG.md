@@ -39,7 +39,37 @@ verified.
 
 ## [Unreleased]
 
-*No unreleased changes.*
+Fixes from the December 2026 whole-mod review (DLL + Papyrus; ESM unchanged). Not yet verified
+in-game as a set.
+
+### Fixed
+
+- **Trait missions no longer get stranded** — traits are now discovered the way the game's own
+  script does it (`Planet.SetTraitKnown`, trait XP, and the `SQ_PlanetTraitDiscovered` event), so
+  an accepted mission-board trait mission completes when a command discovers its trait.
+- **Survey missions are protected** — remote scopes skip the target planet of an accepted survey
+  mission (the game only finishes it when the ship is there), and refuse to run while the ship sits
+  at a mission target (other planets would lose their Survey Data slates).
+- **Survey-complete fires once** — the survey check now uses the game's own scanned/total counts,
+  and is skipped for a planet that was already at 100%, so a re-run cannot send a second
+  survey-complete (duplicate slate handling / "Planets Fully Surveyed").
+- **Species re-runs are true no-ops** — a fully scanned species is not written again and sends no
+  scan event or XP; a species finished from a partial hand scan no longer counts as a new unique
+  creature.
+- **"Scan a creature" radiant quests** are asked to re-check their target after creatures are
+  completed on the current planet.
+- **Unreadable plugin data fails closed** — the barren / life / galaxy commands refuse with a
+  message instead of treating every world as barren.
+- **Instant Scan** is re-read when a loading screen closes; the Hand Scanner hook backs off for a
+  few seconds while its toggle is off; a hand scan inside an interior no longer shows a "leave your
+  ship" style message.
+
+### Changed
+
+- Natives that write the knowledge database are bound not tasklet-callable, like the game's own
+  `SetTraitKnown` / `SetScanned`.
+- More SFSE log lines (`SurveyCheck[...]`, `Species[planet ...]`, `Traits[...]`, `SurveyMission:`,
+  `ScanQuest[...]`, `Toggle sync:`) so a log shows what each completion did.
 
 ## [1.6.0] — 2026-07-19
 
