@@ -30,11 +30,6 @@ int Function TestDirectGreen(Form akPlanet, int aiKind) global native
 ; species built. aiKind: 0 = both, 1 = flora (FLOR only), 2 = fauna (NPC_ only).
 int Function TestBuildArray(Form akPlanet, int aiKind) global native
 
-; DIAGNOSTIC (read-only): logs, per authored species on akPlanet, the knowledge-slot state under the raw
-; and canonical ids plus the engine's own outpost-domesticate gate (ID_83042). aiGeneration = the caller's
-; run-gate token (refused without it). Returns species the outpost gate accepts under the raw id, -1 = refused.
-int Function DiagOutpostMarkers(Form akPlanet, int aiGeneration) global native
-
 ; RESOURCES category (pure): mark the planet's attribute bits + resource scan flags via the
 ; ID_1016657 aggregator, EXCLUDING flora/fauna (species are greened only by the green path) and
 ; trait keywords. Fires the survey-complete event that drops the Survey Data slate at 100%.
