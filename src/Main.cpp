@@ -1928,27 +1928,55 @@ namespace Engine
         spdlog::info("ResolveOffsets: bound {} address-library relocations (direct RVA, no IDDB)", kRelocIdCount);
     }
 
-    // Patch the scanner's per-species required-count GMSTs so each individual scan
-    // counts as a full completion. Matches the "Instant Scan" mod's approach (Nexus
-    // mods/759) — just two SetGS calls, no ESM, no CCR dependency.
+    // Opt-in "Instant Scan" (Settings > Gameplay, GPOF 0x80E, default OFF): one hand scan completes a
+    // species. Implemented as the scanner's per-species required-count GMSTs
+    // (iHandScanner{Animal,Plants}CountBase); the engine derives the required count from them (minus
+    // the Scanning / Zoology / Botany reductions, clamped to >= 1 — ID_69506 / ID_69507).
     //
-    // Without this: the engine requires N scans per species (N varies — often 6)
-    // before marking the species complete. Our CompleteSurvey post-scan flag-flip
-    // usually overrides that anyway by bumping the flag past any threshold, but
-    // species that slip through our iteration (rare spawns, sub-biomes not returned
-    // by GetBiomeFlora/GetBiomeActors) still cap at whatever natural scan count
-    // the player reached. Setting the threshold to 1 closes that gap.
-    void ApplyInstantScanGameSettings()
+    // NOT applied unconditionally any more: the old always-on override silently changed VANILLA hand
+    // scanning for every player, even with every toggle off — a side effect. The Hand Scanner
+    // auto-complete toggle doesn't need it either (the scan hook fires on the first scan tick, before
+    // any species completes). So: capture the loaded values ONCE at kPostDataLoad (the values the
+    // master files authored — vanilla, or whatever a load-order mod set), and SetInstantScan() applies
+    // 1/1 only while the toggle is on, restoring the captured values when it is off.
+    inline std::int32_t g_vanillaAnimalScanCount {-1};  // -1 = not captured (setting missing)
+    inline std::int32_t g_vanillaPlantScanCount {-1};
+    inline bool         g_instantScanApplied {false};
+
+    void CaptureVanillaScanCounts()
     {
         auto* settings = RE::GameSettingCollection::GetSingleton();
         if (!settings)
         {
-            spdlog::warn("ApplyInstantScanGameSettings: GameSettingCollection singleton null");
+            spdlog::warn("CaptureVanillaScanCounts: GameSettingCollection singleton null — Instant Scan unavailable");
             return;
         }
-        const bool animalOk = settings->SetSetting<std::int32_t>("iHandScannerAnimalCountBase", 1);
-        const bool plantOk  = settings->SetSetting<std::int32_t>("iHandScannerPlantsCountBase", 1);
-        spdlog::info("ApplyInstantScanGameSettings: animal={} plants={}", animalOk, plantOk);
+        g_vanillaAnimalScanCount = settings->GetSetting<std::int32_t>("iHandScannerAnimalCountBase", -1);
+        g_vanillaPlantScanCount  = settings->GetSetting<std::int32_t>("iHandScannerPlantsCountBase", -1);
+        spdlog::info("CaptureVanillaScanCounts: iHandScannerAnimalCountBase={} iHandScannerPlantsCountBase={}",
+                     g_vanillaAnimalScanCount, g_vanillaPlantScanCount);
+    }
+
+    // Apply (on) or restore (off) the scan-count GMSTs. Idempotent: logs and writes only on a change.
+    // Returns true when the requested state is in effect.
+    bool SetInstantScan(bool enabled)
+    {
+        if (g_vanillaAnimalScanCount < 0 || g_vanillaPlantScanCount < 0)
+            return false;  // never captured -> never touch the settings
+        if (enabled == g_instantScanApplied)
+            return true;
+        auto* settings = RE::GameSettingCollection::GetSingleton();
+        if (!settings)
+            return false;
+        const std::int32_t animal = enabled ? 1 : g_vanillaAnimalScanCount;
+        const std::int32_t plants = enabled ? 1 : g_vanillaPlantScanCount;
+        const bool animalOk = settings->SetSetting<std::int32_t>("iHandScannerAnimalCountBase", animal);
+        const bool plantOk  = settings->SetSetting<std::int32_t>("iHandScannerPlantsCountBase", plants);
+        if (animalOk && plantOk)
+            g_instantScanApplied = enabled;
+        spdlog::info("SetInstantScan: {} -> animal={} plants={} (ok={}/{})", enabled ? "ON" : "OFF (vanilla)", animal,
+                     plants, animalOk, plantOk);
+        return animalOk && plantOk;
     }
 }  // namespace Engine
 
@@ -2276,6 +2304,13 @@ namespace Papyrus
         if (built > 0)
             Engine::NotifySurveyProgress(planetId);
         return built + appended;
+    }
+
+    // Papyrus _SyncInstantScan() hands the "Instant Scan" toggle value here (fail-closed: an unresolved
+    // toggle arrives as false). Only sets two GMSTs — no knowledge-DB / run-cache access, so no run gate.
+    bool SetInstantScan(std::monostate, bool enabled)
+    {
+        return Engine::SetInstantScan(enabled);
     }
 
     // Queue a deferred CompleteSurvey dispatch. The scan-hook path calls this
@@ -2952,6 +2987,10 @@ namespace Papyrus
             std::optional<bool> {true}, false);
 
         ivm->BindNativeMethod(
+            "CompletePlanetSurveyNative"sv, "SetInstantScan"sv, CPS_GUARDED(SetInstantScan),
+            std::optional<bool> {true}, false);
+
+        ivm->BindNativeMethod(
             "CompletePlanetSurveyNative"sv, "MarkResourcesForPlanet"sv, CPS_GUARDED(MarkResourcesForPlanet),
             std::optional<bool> {true}, false);
 
@@ -3065,7 +3104,7 @@ namespace Papyrus
             "CompletePlanetSurveyNative"sv, "GetSweepNotAttemptedCount"sv, CPS_GUARDED(GetSweepNotAttemptedCount),
             std::optional<bool> {true}, false);
 
-        spdlog::info("Bound Papyrus natives: DebugLog, DebugLogError, IsDebugBuild, MarkTraitKnownForPlanet, TestDirectGreen, TestBuildArray, "
+        spdlog::info("Bound Papyrus natives: DebugLog, DebugLogError, IsDebugBuild, MarkTraitKnownForPlanet, TestDirectGreen, TestBuildArray, SetInstantScan, "
                      "MarkResourcesForPlanet, DiscoverPlanetEntry, EnumerateLifePlanets, GetLifePlanetFormIdAt, "
                      "EnumerateBarrenPlanets, GetBarrenPlanetFormIdAt, EnumerateSystemPlanets, GetSystemPlanetFormIdAt, "
                      "CategoryEnabled, CategoriesValid, QueueCompleteSurvey, CancelPendingAutoComplete, "
@@ -3474,11 +3513,24 @@ namespace Hook
 
             static const RE::BSFixedString kMainMenu {"MainMenu"};
             static const RE::BSFixedString kLoadingMenu {"LoadingMenu"};
+            static const RE::BSFixedString kPauseMenu {"PauseMenu"};
+            static const RE::BSFixedString kSettingsMenu {"SettingsMenu"};
 
             // Main-thread task, so plain statics are fine (no cross-thread access).
             static bool s_prevMainMenuOpen = false;
             static bool s_armed            = true;  // arm on first boot too (one redundant, harmless re-bind)
             static int  s_settle           = 0;
+
+            // Instant Scan toggle sync: Settings are changed from the Pause (or Main) menu, so re-read
+            // the toggle whenever those menus close during gameplay (falling edge; s_armed == false means
+            // this session's natives are bound). The Main-Menu path is covered by the post-load sync
+            // below. If a menu name ever drifts, IsMenuOpen returns false and only the load-time sync
+            // remains (a changed toggle then applies on the next load).
+            static bool s_prevSettingsUiOpen = false;
+            const bool  settingsUiOpen       = ui->IsMenuOpen(kPauseMenu) || ui->IsMenuOpen(kSettingsMenu);
+            if (s_prevSettingsUiOpen && !settingsUiOpen && !s_armed)
+                DispatchPapyrusStatic("_SyncInstantScan");
+            s_prevSettingsUiOpen = settingsUiOpen;
 
             const bool mainMenuOpen = ui->IsMenuOpen(kMainMenu);
 
@@ -3510,6 +3562,7 @@ namespace Hook
             s_armed  = false;
             s_settle = 0;
             spdlog::info("Re-bound Papyrus natives for new game session (formless-script relink)");
+            DispatchPapyrusStatic("_SyncInstantScan");  // apply / restore Instant Scan for this save's toggle
         });
         spdlog::info("InstallSessionReRegisterPoller: per-frame session-relink poller registered");
     }
@@ -3658,7 +3711,7 @@ namespace
             Hook::InstallStarMapRefreshHook();  // capture focused planet + panel controller
             Hook::InstallScanSweepPoller();
             Hook::InstallSessionReRegisterPoller();  // re-bind natives after main-menu -> load (formless scripts)
-            Engine::ApplyInstantScanGameSettings();
+            Engine::CaptureVanillaScanCounts();  // Instant Scan is opt-in: applied by _SyncInstantScan per toggle
             spdlog::info("CompletePlanetSurvey initialized");
         }
     }

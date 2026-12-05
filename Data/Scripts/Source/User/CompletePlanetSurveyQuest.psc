@@ -49,7 +49,7 @@ ScriptName CompletePlanetSurveyQuest
 ; Creation Kit REASSIGNS FormIDs on every save of a master, and CK can't edit a master in place — so
 ; a CK regen of CompletePlanetSurvey.esm can silently SHIFT every one of these ids. See
 ; docs/ESM-BINARY-EDIT-CHECKLIST.md for the safe (non-CK, FormID-preserving) way to add a NEW record
-; to the master, and verify all THREE ids below in xEdit/SF1Edit after any CK regen regardless.
+; to the master, and verify all FOUR ids below in xEdit/SF1Edit after any CK regen regardless.
 ;
 ; FAILURE POLICY when a pinned form can't be resolved — either NOT FOUND (ResolveEsmForm returns
 ; None) or WRONG TYPE (the form resolved but the cast failed: the classic renumbered-FormID case,
@@ -73,6 +73,10 @@ EndFunction
 
 int Function _FormId_OrbitalScannerToggle() global
     Return 0x80D   ; GPOF CPSGalaxyMapScan — Settings > Gameplay "Orbital Scanner" toggle
+EndFunction
+
+int Function _FormId_InstantScanToggle() global
+    Return 0x80E   ; GPOF CPSInstantScan — Settings > Gameplay "Instant Scan" toggle (default off)
 EndFunction
 
 ; Resolve-or-log helper (issue #12): the ONE place every pinned FormID above is actually looked up.
@@ -856,6 +860,19 @@ Function CompleteAllPlanets(string asCategories) global
         _ShowResult("Galaxy survey complete. Barren: " + barren + ", life: " + life + ".")
     EndIf
     CompletePlanetSurveyNative.EndRun(gen, "CompleteAllPlanets")
+EndFunction
+
+; "Instant Scan" (GPOF 0x80E, default OFF, independent of the Hand/Orbital Scanner toggles): one hand
+; scan completes a species. Dispatched by the C++ session poller after every game load and whenever the
+; Pause/Settings menu closes, so a changed toggle applies as soon as you leave the menu. FAIL-CLOSED:
+; an unresolved toggle reads as off -> the scan-count GMSTs are restored to their loaded (vanilla) values.
+Function _SyncInstantScan() global
+    bool enabled = False
+    GameplayOption gpofOption = ResolveEsmToggle(_FormId_InstantScanToggle(), "GPOF CPSInstantScan (Instant Scan toggle, 0x80E)")
+    If gpofOption != None
+        enabled = gpofOption.GetValue() >= 0.5
+    EndIf
+    CompletePlanetSurveyNative.SetInstantScan(enabled)
 EndFunction
 
 ; Called by the C++ scan hook on every species/resource scan. Reads the

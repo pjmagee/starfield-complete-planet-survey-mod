@@ -30,6 +30,10 @@ int Function TestDirectGreen(Form akPlanet, int aiKind) global native
 ; species built. aiKind: 0 = both, 1 = flora (FLOR only), 2 = fauna (NPC_ only).
 int Function TestBuildArray(Form akPlanet, int aiKind) global native
 
+; "Instant Scan" toggle (GPOF 0x80E): true -> one hand scan completes a species (scan-count GMSTs = 1);
+; false -> restores the values captured at load (vanilla scanning). Called only by _SyncInstantScan.
+bool Function SetInstantScan(bool abEnabled) global native
+
 ; RESOURCES category (pure): mark the planet's attribute bits + resource scan flags via the
 ; ID_1016657 aggregator, EXCLUDING flora/fauna (species are greened only by the green path) and
 ; trait keywords. Fires the survey-complete event that drops the Survey Data slate at 100%.

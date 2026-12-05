@@ -44,6 +44,14 @@ Each category is strict. "resources" never touches species. "fauna" completes cr
 - `fauna` and `flora` are separate. `"fauna"` surveys creatures only. `"flora"` surveys plants only. Use `"fauna,flora"` or `"all"` for both.
 - `CompletePlanet` applies the requested categories to the current world only. It cancels any pending auto-complete from the scan hook.
 
+## Settings toggles (Settings > Gameplay, all off by default)
+
+| Toggle | FormID | Effect |
+|---|---|---|
+| Hand Scanner | `0x80C` | The first on-surface hand scan completes the whole world you're on. |
+| Orbital Scanner | `0x80D` | A star-map scan completes that body; the info panel repaints in place. |
+| Instant Scan | `0x80E` | One hand scan completes a plant or creature (`iHandScanner{Animal,Plants}CountBase` = 1). Off restores the values loaded at startup, i.e. vanilla scanning. Re-read after every game load and whenever the Pause/Settings menu closes. Independent of the other two. |
+
 ## Natives backing this
 
 - `CategoryEnabled(csv, token)`: case-insensitive check whether the list contains the token (or `all`).
