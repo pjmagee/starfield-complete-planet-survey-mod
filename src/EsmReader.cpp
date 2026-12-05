@@ -1291,7 +1291,8 @@ namespace
                      raw.perkSpels.size(), raw.npcObts.size(), faunaWithAbility, raw.florRepro.size());
     }
 
-    void BuildMap(Esm::PlanetSpeciesMap& map, MarkerTables& tables)
+    void BuildMap(Esm::PlanetSpeciesMap& map, MarkerTables& tables, Esm::ParseHealth& health,
+                  std::vector<Esm::SourceFile>& failedSources)
     {
         const auto sources = ResolveSources();
         if (sources.empty())
@@ -1299,13 +1300,29 @@ namespace
             spdlog::warn("EsmReader: no source files resolved");
             return;
         }
+        health.sourcesTotal = sources.size();
 
         RawTables   raw;
         std::size_t parsed = 0;
         for (const auto& spec : sources)
-            parsed += ParseSourceFile(spec, sources, map, tables, raw) ? 1 : 0;
+        {
+            if (ParseSourceFile(spec, sources, map, tables, raw))
+            {
+                ++parsed;
+                continue;
+            }
+            // Remember WHICH file failed: planets in its FormID space have unknown flora/fauna, and
+            // the barren sweep must not treat "absent from the map" as "lifeless" for them.
+            failedSources.push_back(spec);
+            if (spec.type == Esm::MasterType::kFull && spec.runtimeIndex == 0)
+                health.baseFailed = true;
+        }
+        health.sourcesParsed = parsed;
+        health.sourcesFailed = failedSources.size();
 
         ResolveMarkerChains(raw, tables);
+        health.planets   = map.size();
+        health.completed = true;
 
         std::size_t speciesCount = 0;
         for (const auto& [_, v] : map)
@@ -1321,9 +1338,11 @@ namespace Esm
 {
     namespace
     {
-        PlanetSpeciesMap  g_map;
-        MarkerTables      g_markers;
-        std::once_flag    g_once;
+        PlanetSpeciesMap        g_map;
+        MarkerTables            g_markers;
+        ParseHealth             g_health;         // written once inside call_once, read-only after
+        std::vector<SourceFile> g_failedSources;  // same lifetime rule as g_health
+        std::once_flag          g_once;
 
         // Parse once. Never let a failure escape: a throw out of call_once leaves the once_flag UNSET
         // (so every later call retries the failing parse) and would propagate across the Papyrus
@@ -1333,16 +1352,24 @@ namespace Esm
             std::call_once(g_once, [] {
                 try
                 {
-                    BuildMap(g_map, g_markers);
+                    BuildMap(g_map, g_markers, g_health, g_failedSources);
                 }
                 catch (const std::exception& e)
                 {
+                    g_health.completed = false;
                     spdlog::error("EsmReader: BuildMap failed ({}); species maps left empty", e.what());
                 }
                 catch (...)
                 {
+                    g_health.completed = false;
                     spdlog::error("EsmReader: BuildMap failed (unknown); species maps left empty");
                 }
+                if (!g_health.Usable() || g_health.sourcesFailed != 0)
+                    spdlog::warn("EsmReader: parse health — completed={} baseFailed={} files {}/{} read, {} "
+                                 "life planets{}",
+                                 g_health.completed, g_health.baseFailed, g_health.sourcesParsed,
+                                 g_health.sourcesTotal, g_health.planets,
+                                 g_health.Usable() ? "" : " — galaxy data UNUSABLE for barren classification");
             });
         }
     }
@@ -1357,6 +1384,37 @@ namespace Esm
     {
         EnsureParsed();
         return g_map;
+    }
+
+    ParseHealth GetParseHealth()
+    {
+        EnsureParsed();
+        return g_health;
+    }
+
+    bool IsFromFailedSource(std::uint32_t runtimeFormId)
+    {
+        EnsureParsed();
+        const std::uint32_t top = runtimeFormId >> 24;
+        for (const auto& src : g_failedSources)
+        {
+            switch (src.type)
+            {
+            case MasterType::kFull:
+                if (top == src.runtimeIndex)
+                    return true;
+                break;
+            case MasterType::kMedium:
+                if (top == 0xFD && ((runtimeFormId >> 16) & 0xFFu) == src.runtimeIndex)
+                    return true;
+                break;
+            case MasterType::kSmall:
+                if (top == 0xFE && ((runtimeFormId >> 12) & 0xFFFu) == src.runtimeIndex)
+                    return true;
+                break;
+            }
+        }
+        return false;
     }
 
     const PlanetStarMap& GetPlanetStarIds()

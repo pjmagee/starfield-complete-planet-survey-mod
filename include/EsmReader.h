@@ -56,6 +56,30 @@ namespace Esm
     // nothing could be read. Cheap on subsequent calls.
     const PlanetSpeciesMap& GetPlanetSpecies();
 
+    // How the one-shot parse went. Callers that decide "this planet has NO life" from ABSENCE in the
+    // species map (the barren sweep) must check this first: an empty or partial map would otherwise
+    // class living worlds as barren.
+    struct ParseHealth
+    {
+        bool        completed {false};   // BuildMap ran to its end (no exception)
+        bool        baseFailed {false};  // the base master (full index 0, Starfield.esm) could not be read
+        std::size_t sourcesTotal {0};
+        std::size_t sourcesParsed {0};
+        std::size_t sourcesFailed {0};
+        std::size_t planets {0};         // life planets in the species map
+
+        // The galaxy's base data is present: safe to classify planets, as long as planets that
+        // belong to a FAILED source are excluded (IsFromFailedSource).
+        [[nodiscard]] bool Usable() const noexcept { return completed && !baseFailed && planets != 0; }
+    };
+    // Triggers the parse if it has not run yet. Returned by value (small).
+    ParseHealth GetParseHealth();
+
+    // True if `runtimeFormId` lies in the runtime FormID space of a source file that could not be
+    // opened / parsed (full: II......, medium: FD II ...., small: FE III...). Such a form's authored
+    // data is unknown to this reader.
+    bool IsFromFailedSource(std::uint32_t runtimeFormId);
+
     // planetFormID -> parent-star id, from the PNDT GNAM(12) subrecord's first u32 — the same id
     // the parent star's STDT DNAM carries (verified: Jemison->AlphaCentauriStar 71456,
     // Akila->CheyenneStar 72432, Kreet->NarionStar 88327). This is what groups bodies into a star

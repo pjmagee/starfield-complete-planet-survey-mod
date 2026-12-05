@@ -44,13 +44,25 @@ Each category is strict. "resources" never touches species. "fauna" completes cr
 - `fauna` and `flora` are separate. `"fauna"` surveys creatures only. `"flora"` surveys plants only. Use `"fauna,flora"` or `"all"` for both.
 - `CompletePlanet` applies the requested categories to the current world only. It cancels any pending auto-complete from the scan hook.
 
+## Missions, quests and other things the game ties to scanning
+
+The mod writes survey data directly, and the game hangs some quest logic on what a real scan sends. These are the rules the commands follow so that logic keeps working.
+
+- **Mission-board survey missions.** The game finishes a "survey this planet" mission only at the moment the planet reaches 100%, and only if your ship is at that planet. So `CompleteSystem`, the three galaxy commands and a star-map scan from elsewhere all **skip the target planet of an accepted survey mission** (a notification says how many were skipped). Fly there and use `CompletePlanet` (or the Hand Scanner toggle) and the mission completes as it would after a real survey.
+- **Running a remote command while your ship is at a survey-mission target is refused.** The game withholds the Survey Data slate whenever the ship sits at a mission target, whichever planet just completed, so every other planet finished from there would lose its slate. Run the command from a different planet.
+- **Habitability follows your ship.** When a planet reaches 100% the game decides "habitable" (the slate's value and the habitable-planets counter) from the planet your **ship** is at, not the planet that completed. That is the game's own behaviour; for planets completed remotely the result reflects where you were when you ran the command.
+- **Trait missions.** Traits are discovered the way the game's own script does it: marked known, trait XP awarded, and the trait-discovered script event sent. An accepted "find a trait" mission whose system contains the trait completes when a command discovers it.
+- **"Scan a creature" radiant quests** only listen for hand scans. After a command completes creatures on the planet you are on, the mod asks a running quest of that kind to re-check its target creature, which advances it when that species is now fully scanned. It needs one living target creature loaded nearby; otherwise the quest is left alone and one hand scan advances it.
+- **Moons.** Discovering a never-visited planet uses the game's own routine, which also flags that planet's moons as discovered. Their survey data is only completed if the command's scope includes them.
+- **Re-runs do nothing new.** A species that is already fully scanned is not written again and sends no scan event or XP, and a planet that was already at 100% does not send survey-complete again (no second slate, no extra "Planets Fully Surveyed").
+
 ## Settings toggles (Settings > Gameplay, all off by default)
 
 | Toggle | FormID | Effect |
 |---|---|---|
 | Hand Scanner | `0x80C` | The first on-surface hand scan completes the whole world you're on. |
 | Orbital Scanner | `0x80D` | A star-map scan completes that body; the info panel repaints in place. |
-| Instant Scan | `0x80E` | One hand scan completes a plant or creature (`iHandScanner{Animal,Plants}CountBase` = 1). Off restores the values loaded at startup, i.e. vanilla scanning. Re-read after every game load and whenever the Pause/Settings menu closes. Independent of the other two. |
+| Instant Scan | `0x80E` | One hand scan completes a plant or creature (`iHandScanner{Animal,Plants}CountBase` = 1). Off restores the values loaded at startup, i.e. vanilla scanning. Re-read after every game load, whenever a loading screen closes, and whenever the Pause/Settings menu closes. Independent of the other two. |
 
 ## Natives backing this
 
@@ -60,7 +72,12 @@ Each category is strict. "resources" never touches species. "fauna" completes cr
 - `EnumerateBarrenPlanets()` / `GetBarrenPlanetFormIdAt(i)`: standalone list of lifeless worlds (the same classification the resources sweep uses). This is what a traits-only barren run iterates, so it no longer depends on the resources sweep populating state.
 - `EnumerateSystemPlanets(planet)` / `GetSystemPlanetFormIdAt(i)`: every body sharing the planet's parent star, from the plugin files' authored galaxy data (no engine offsets; validated offline).
 - `DiscoverPlanetEntry(planet)`: ref-free discover (ID_102650) so resources and species state can be written on never-visited worlds.
-- `MarkResourcesForPlanet`, `MarkTraitKnownForPlanet`, `TestDirectGreen` / `TestBuildArray` (the production species path), `CompleteAllPlanetsSurveyData`, and the sweep accessors.
+- `MarkResourcesForPlanet`, `MarkTraitKnownForPlanet` (fallback only; traits go through the game's `Planet.SetTraitKnown`), `TestDirectGreen` / `TestBuildArray` (the production species path), `CompleteAllPlanetsSurveyData`, and the sweep accessors.
+- `IsGalaxyDataUsable()`: false when the plugin-file planet data could not be read; the galaxy commands refuse instead of guessing which worlds are barren.
+- `ClearExcludedPlanets()` / `ExcludePlanet(planet)`: the survey-mission targets the barren run leaves out.
+- `NoteHandScannerToggleOff()`: tells the scan hook the Hand Scanner toggle is off so it stops dispatching for a few seconds.
+
+Natives that write the knowledge database, read the game's form map or change game settings are bound **not** tasklet-callable, like the game's own `SetTraitKnown` / `SetScanned`, so they run where the game runs its own. Natives that only touch the mod's own state stay callable from script worker threads.
 
 ## Status
 

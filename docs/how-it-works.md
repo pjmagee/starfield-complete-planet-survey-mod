@@ -130,8 +130,8 @@ happens in essentially one breath. A Papyrus **finalize pass** then walks the
 swept list one world per iteration (the script VM naturally spreads it across
 frames): it re-confirms each world reached a true 100% (the engine creates some
 knowledge entries asynchronously, so a few stragglers need a second stamp),
-fires the completion check (`ID_97853`), and marks each world's **traits** as
-known (`ID_52155`).
+runs the game's survey check (`ID_97853`) once per world, and discovers each
+world's **traits** the way the game's own script does (see step 3 below).
 
 > **Side effect — XP.** That per-planet “fully survey” call (`ID_102650`) is the
 > same routine a normal orbital scan uses, so it grants survey XP. Across the
@@ -152,12 +152,16 @@ galaxy:
    (`ID_102650`) creates it for a never-visited world (skipped for the world
    you're standing on, whose entry already exists).
 2. **Resources**: mark the attribute bits and resource flags (as in the sweep).
-3. **Traits**: mark each trait known (`ID_52155`). The in-world “0 of N SCANNED”
-   landmark objects can't be driven remotely (they aren't loaded), but because
-   the trait is now *known*, the game's own `CheckForScanTargetUpdate` resolves
-   them the moment you arrive; on the world you're standing on, the mod drives
-   the vanilla survey quest's own API (`SQ_Parent.DiscoverMatchingPlanetTraits`)
-   to finish them immediately.
+3. **Traits**: each not-yet-known trait is discovered with the same three steps
+   the game's own `SQ_Parent.DiscoverPlanetTrait` performs — the game's
+   `Planet.SetTraitKnown` (engine `ID_52155`), the trait XP, and the
+   `SQ_PlanetTraitDiscovered` script event that mission-board trait missions and
+   some radiant quests wait for. (That vanilla function is guard-private, so the
+   mod cannot call it and repeats its steps instead.) The in-world “0 of N
+   SCANNED” landmark objects are **not** driven by the mod, on any world: they
+   aren't loaded remotely, and on the world you're standing on they resolve
+   through the game's own `CheckForScanTargetUpdate` the next time the area
+   loads, because the trait is now *known*.
 4. **Flora/fauna — the green**: for each authored species on that world, write
    the same per-(planet, species) knowledge-entry state a real hand scan writes:
    the **scan-flag byte** (what the outline colour reads), the **percent byte**
@@ -225,7 +229,7 @@ the Address Library (`REL::ID(n)`). Names are the mod’s own.
 | `126578` | `GetKnowledgeManager` | Singleton holding the per-save knowledge database |
 | `102650` | `ScanCompletePlanet` | Engine’s ref-free “fully survey a planet” (creates the entry, drops the slate, grants XP) |
 | `124898` / `124899` | `IncrementScanFlag` / `SetPercentByte` | Per-species scan-flag and percentage writers in the knowledge entry (the outline “green”) |
-| `52155` | `SetTraitKnownNative` | Marks a planet trait as discovered (and fires its event) |
+| `52155` | `SetTraitKnownNative` | Marks a planet trait as known in the knowledge database. Reached through the game's own `Planet.SetTraitKnown` script native; the mod's direct binding is a fallback |
 | `97853` | `SurveyCheckNotify` | Survey check-and-notify — the convergence point; also where the two toggles hook (via its `ID_52157` / `ID_52173` call sites) |
 | `126806` | `DbLookup` | The knowledge DB's own hash-map lookup (resolving a planet's entry without creating one) |
 | `52188` | *(avoided)* | The “which planet am I on?” location resolver we deliberately bypass |

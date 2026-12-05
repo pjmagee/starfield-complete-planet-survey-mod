@@ -16,6 +16,8 @@ bool Function IsDebugBuild() global native
 
 ; Mark a trait keyword as known for the planet (938333 PlayerKnowledge — the engine's own off-planet
 ; path). Drives survey %, the TRAITS panel and the galaxy map. Fires the trait progress event.
+; FALLBACK ONLY since the H1 fix: MarkTraits now uses the game's own Planet.SetTraitKnown (same engine
+; call) and adds the trait XP + SQ_PlanetTraitDiscovered event the game's script sends.
 bool Function MarkTraitKnownForPlanet(Form akPlanet, Keyword akKeyword) global native
 
 ; GREEN a planet's flora/fauna (step 1 of 2): write the +0x21 scan flag / survey % for every authored
@@ -54,6 +56,22 @@ Function QueueCompleteSurvey() global native
 ; explicit category command (e.g. CompletePlanet "traits") is not overridden by a queued
 ; _AutoCompleteCurrentPlanet -> CompletePlanet("all") from an earlier real scan.
 Function CancelPendingAutoComplete() global native
+
+; Tell the scan hook the Hand Scanner toggle just read as OFF (or did not resolve). The hook then
+; skips its per-scan-tick Papyrus dispatch for ~10 seconds; the C++ poller clears the back-off the
+; moment the Pause/Settings menu or a loading screen closes, so a changed toggle applies at once.
+Function NoteHandScannerToggleOff() global native
+
+; True when the plugin-file galaxy data (planet -> flora/fauna map) loaded well enough to tell barren
+; worlds from living ones. False = Starfield.esm could not be read or the parse failed: the barren /
+; galaxy sweeps must refuse, because "not in the map" would otherwise read as "lifeless".
+bool Function IsGalaxyDataUsable() global native
+
+; Planets the barren enumeration (the resources sweep AND the barren trait pass) must leave out this
+; run — the target planets of accepted mission-board survey missions (review H2). Clear, then add,
+; at the start of every barren run; the list is native-side because the barren sweep runs in C++.
+Function ClearExcludedPlanets() global native
+Function ExcludePlanet(Form akPlanet) global native
 
 ; Issue #13 — re-entrancy gate. The native-side caches consumed BY INDEX across many frames
 ; (the chunked barren sweep, the barren/life finalize passes) are not safe under a second
