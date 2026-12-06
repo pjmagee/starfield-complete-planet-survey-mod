@@ -28,7 +28,7 @@ Your surveys stay. Once written, it's normal vanilla save data - the game doesn'
 
 [size=4][b]The XP feels like cheating. Is the mod adding it?[/b][/size]
 
-The mod doesn't add any XP itself. For lifeless worlds it calls the engine's own "fully survey this planet" routine (the same one an orbital scan ends in), and handing out XP and the Survey Data slate is simply what that routine does. Be aware that on a fresh character a full galaxy run will level you a LOT - there's a section about that on the mod page.
+It is the game's own XP in the game's own amounts, nothing extra. For lifeless worlds the mod calls the engine's own "fully survey this planet" routine (the same one an orbital scan ends in), and handing out XP and the Survey Data slate is simply what that routine does. For every plant, creature and trait a command completes, the mod awards the same scan XP and trait XP a real scan would have given you. Be aware that on a fresh character a full galaxy run will level you a LOT - there's a section about that on the mod page.
 
 [size=4][b]What if I run a command twice?[/b][/size]
 

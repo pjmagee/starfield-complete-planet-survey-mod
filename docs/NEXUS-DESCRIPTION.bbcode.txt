@@ -106,7 +106,7 @@ A dead world counts as done once its environment is surveyed, so it still gives 
 
 [size=4][b]Watch the XP[/b][/size]
 
-Surveying gives XP, and finishing the whole galaxy in one go gives a pile of it. On a fresh character a single all run can shoot you up to around level 80, which makes the early game a walkover. Worth knowing before you pull the trigger.
+Surveying gives XP, and finishing the whole galaxy in one go gives a pile of it: survey XP for every world, plus scan XP for every plant and creature and trait XP for every trait. On a fresh character a single all run can shoot you up to around level 80 or beyond, which makes the early game a walkover. Worth knowing before you pull the trigger.
 
 If you'd rather skip the levels:
 
@@ -119,11 +119,12 @@ If you'd rather skip the levels:
 
 [size=4][b]Optional settings[/b][/size]
 
-Two toggles under Settings > Gameplay, both off by default:
+Three toggles under Settings > Gameplay, all off by default:
 
 [list]
 [*][b]Hand Scanner[/b] - scanning any single plant or creature on foot finishes that whole world for you.
 [*][b]Orbital Scanner[/b] - scanning a planet or moon on the star map finishes that world, and the info panel updates to 100% on the spot.
+[*][b]Instant Scan[/b] - one hand scan fully completes a plant or creature instead of several. Works on its own; off means vanilla scanning. Anything you completed with one scan stays complete when you turn it off.
 [/list]
 
 Leave them off to do everything by command.
@@ -144,7 +145,7 @@ No. It writes through the running game, using the engine's own functions; your n
 No. Completed surveys are ordinary vanilla save data. Remove the mod and everything stays surveyed.
 
 [b]Is the XP a cheat the mod adds?[/b]
-The XP is the game's own reward for surveying — the mod completes lifeless worlds through the engine's own survey routine, and that routine grants the XP. The mod adds nothing on top. See "Watch the XP" above before running the whole galaxy.
+It is the game's own XP, in the game's own amounts, and nothing extra. Lifeless worlds are completed through the engine's own survey routine, which grants the survey XP. For every plant, creature and trait a command completes, the mod awards the same scan XP and trait XP a real scan would have given you. See "Watch the XP" above before running the whole galaxy.
 
 [b]Does running a command twice double anything?[/b]
 No. Re-runs detect the work is already done and do nothing — no double XP, no inflated statistics.
@@ -153,7 +154,7 @@ No. Re-runs detect the work is already done and do nothing — no double XP, no 
 Yes (v1.5.0+). The mod reads your full load order — base game, Shattered Space, Creations, other mods — following the game's own load-order rules. No per-DLC patch needed.
 
 [b]Does it conflict with other mods?[/b]
-Very unlikely. The ESM only [i]adds[/i] two settings records and modifies no vanilla record. The DLL changes no game files on disk.
+Very unlikely. The ESM only [i]adds[/i] three settings records and modifies no vanilla record. The DLL changes no game files on disk.
 
 [b]Will it survive game updates?[/b]
 Like every SFSE mod, the DLL needs a matching SFSE and Address Library for your exact game version — after a game patch, wait for those to update. Your completed surveys are never at risk; they live in the save.

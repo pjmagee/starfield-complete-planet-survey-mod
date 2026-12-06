@@ -33,9 +33,10 @@ Survey Data rewards) is written instantly and persists across saves, on any worl
 ones. The galaxy commands run from anywhere: orbit, another system, or on foot. On-surface scanned
 outlines and the in-world trait pillars refresh on the next area load.
 
-There is also an optional **Settings > Gameplay > Auto-Complete Survey on Scan** toggle: with it on,
-scanning any single plant or creature completes that whole world. (The plugin also sets the hand-scanner
-to complete a species in one scan, the built-in equivalent of the Instant Scan mod.)
+Optional **Settings > Gameplay** toggles, all off by default: **Hand Scanner** (scanning any single plant
+or creature completes that whole world), **Orbital Scanner** (a star-map scan completes that world), and
+**Instant Scan** (one hand scan completes a species, the built-in equivalent of the Instant Scan mod; off
+means vanilla scanning, and anything completed with one scan stays complete).
 
 Full command reference: [docs/COMPLETION-COMMANDS.md](docs/COMPLETION-COMMANDS.md). Playstyle guide and
 the Nexus page text: [docs/MOD-DESCRIPTION.md](docs/MOD-DESCRIPTION.md).

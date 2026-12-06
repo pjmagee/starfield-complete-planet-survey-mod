@@ -228,6 +228,55 @@ int main(int argc, char** argv)
     }
     std::printf("%d/%d actor-marker cases OK\n", aok, static_cast<int>(kActorCases.size()));
 
+    // --- Perk-gated markers (GetSpeciesPerkMarkers) — what a real scan adds WITH Botany/Zoology ---
+    // Ground truth = Starfield.esm catalog INAM blocks (re/ghidra/output/rs-esm-flst-perk-2026-12-03.txt):
+    //   flora: AnyDomesticate 0x002634BD + AnyDiet 0x002634BB  <- HasKeyword(0x002AC11D) && HasPerk(Botany)
+    //   fauna: AnyDomesticate 0x002634BD <- HasKeyword(0x002AC11D) && HasPerk(Zoology);
+    //          AnyNonLethalHarvest_Display 0x0023E910 <- HasKeyword(0x002634BC) && HasPerk(Zoology)
+    // Also proves the gate is closed with the wrong / no perk, and that the base set is untouched.
+    constexpr std::uint32_t kBotany  = 0x002C5557;
+    constexpr std::uint32_t kZoology = 0x002C5552;
+    struct PerkCase
+    {
+        const char*                note;
+        std::uint32_t              species;
+        std::vector<std::uint32_t> perks;
+        std::set<std::uint32_t>    expected;
+    };
+    const std::vector<PerkCase> kPerkCases = {
+        {"MaizeCrop03 FLOR kw, Botany",      0x000EC878, {kBotany},           {0x002634BD, 0x002634BB}},
+        {"MaizeCrop03 FLOR kw, no perk",     0x000EC878, {},                  {}},
+        {"MaizeCrop03 FLOR kw, Zoology only",0x000EC878, {kZoology},          {}},
+        {"Coniferous01 (GT flora), Botany",  0x00185489, {kBotany},           {0x002634BD, 0x002634BB}},
+        {"Frozen05 (no kw), Botany",         0x00185478, {kBotany},           {}},
+        {"CharybdisII CritterA NKEY, Zoo",   0x0002E342, {kZoology},          {0x002634BD}},
+        {"CharybdisII CritterA, Botany only",0x0002E342, {kBotany},           {}},
+        {"Akila Eurypterid NPC_ KWDA, Zoo",  0x0023CAF1, {kZoology},          {0x002634BD}},
+        {"Jemison Critter02 nonlethal, Zoo", 0x0019B898, {kZoology, kBotany}, {0x0023E910}},
+        {"Jemison Predator04, Zoo",          0x00048A34, {kZoology},          {}},
+    };
+    int pok = 0;
+    std::printf("\n=== perk-gated markers (real scan WITH perk) ===\n");
+    for (const auto& c : kPerkCases)
+    {
+        const auto              v = Esm::GetSpeciesPerkMarkers(c.species, c.perks, kPlanet);
+        std::set<std::uint32_t> got(v.begin(), v.end());
+        const bool              pass = (got == c.expected);
+        pok += pass;
+        std::printf("  0x%08X %-8s %-36s %s\n", c.species, pass ? "OK" : "MISMATCH", c.note, HexSet(got).c_str());
+        if (!pass)
+            std::printf("      expected= %s\n", HexSet(c.expected).c_str());
+    }
+    std::printf("%d/%d perk-gated cases OK\n", pok, static_cast<int>(kPerkCases.size()));  // + gating-perk set below
+    // The perks the runtime checks on the player (GetPlayerGatingPerks) = exactly Botany + Zoology.
+    {
+        const auto              gp = Esm::GetCatalogGatingPerks();
+        std::set<std::uint32_t> got(gp.begin(), gp.end());
+        const bool              pass = (got == std::set<std::uint32_t> {kBotany, kZoology});
+        pok += pass;
+        std::printf("  gating perks %-8s %s\n", pass ? "OK" : "MISMATCH", HexSet(got).c_str());
+    }
+
     // --- Planet -> parent-star ids (PNDT GNAM[0] == parent STDT DNAM; issue #16 system scope) ---
     // Ground truth read straight from Starfield.esm's STDT records: Jemison -> AlphaCentauriStar,
     // Akila -> CheyenneStar, Kreet -> NarionStar, Earth -> SolStar. Sol's star id is 0 — a VALID
@@ -285,6 +334,7 @@ int main(int argc, char** argv)
     }
 
     const bool allPass = ok == static_cast<int>(kCases.size()) && aok == static_cast<int>(kActorCases.size()) &&
+                         pok == static_cast<int>(kPerkCases.size()) + 1 &&
                          sok == static_cast<int>(kStarCases.size()) && starCoverage && overridePass;
     return allPass ? 0 : 1;
 }
