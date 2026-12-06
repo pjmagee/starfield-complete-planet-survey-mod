@@ -2384,15 +2384,19 @@ namespace Engine
     // 0x30 below the scan ctx in the same frame ([RSP+0x38] vs [RSP+0x68], verified in the 1.16.244
     // disassembly 2026-12-06) and is filled BEFORE the writer is called: {u32 planetId, f32 prevPct,
     // u8 reason, u8 alreadyComplete}. The reason byte is ID_52157's param_3 — WHO is scanning:
-    //   7   the hand scanner's scan process (ID_90506)        <- the only one Instant Scan boosts
+    //   8   the hand scanner scanning a plant / creature ref: ID_90506 -> ID_83008(ref, 1, 8) ->
+    //       ID_83038 (flora) / ID_52160 (fauna) -> ID_52157      <- the only one Instant Scan boosts
+    //   7   ID_90506's other, direct ID_52157 call (player ref, a different form — not the species)
+    //   0xD Papyrus ObjectReference.SetScanned (ID_118472)
     //   0xB ID_52158's own recursion for linked marker forms   (vanilla: +1 per parent scan)
-    //   6   map-marker forms (ID_52163); others forward their caller's reason (Papyrus SetScanned ...)
+    //   6   map-marker forms (ID_52163); 4 / 9 / 10 / 0: ID_94001 / ID_60738 / ID_100770 / ID_99938
+    // (callers re-read in the live 1.16.244 project 2026-12-06; ID_52160 is only called from ID_83008.)
     // The planet id stored there doubles as a layout fingerprint: if it does not match the scan ctx's
     // planet id, this is not the frame we know (another game build) and nothing is changed.
     constexpr std::ptrdiff_t kScanCtxToSurveyCtx    = -0x30;
     constexpr std::size_t    kSurveyCtxPlanetIdOff  = 0x00;
     constexpr std::size_t    kSurveyCtxReasonOff    = 0x08;
-    constexpr std::uint8_t   kScanReasonHandScanner = 7;
+    constexpr std::uint8_t   kScanReasonHandScanner = 8;
 
     // INSTANT SCAN, the behaviour. Called from InstantScanHook BEFORE the engine's per-scan writer
     // runs, on the game's own scan thread, inside the shared database scope ID_52157 has already
@@ -2438,14 +2442,6 @@ namespace Engine
                                                                   : -1;  // resources etc.: one scan is the requirement
             if (base <= 1)
                 return;  // not a plant / creature, or the setting was never captured
-            const auto need = static_cast<std::uint8_t>(std::min<std::int32_t>(base, kDefaultScanDelta));
-            const auto db   = GetKnowledgeDB();
-            auto* const subobj = db ? ResolvePlanetSubobj(db, planetId) : nullptr;
-            if (!subobj)
-                return;  // no knowledge entry: the writer returns without writing too
-            const auto st = ReadSpeciesSlotState(subobj, key);
-            if (st.count >= need)
-                return;  // already at the requirement (the scanner should not offer it) -> plain +1
             if (reason != kScanReasonHandScanner)
             {
                 // A plant / creature scan that did not come from the hand scanner (a script's
@@ -2456,6 +2452,14 @@ namespace Engine
                              planetId, key, reason);
                 return;
             }
+            const auto need = static_cast<std::uint8_t>(std::min<std::int32_t>(base, kDefaultScanDelta));
+            const auto db   = GetKnowledgeDB();
+            auto* const subobj = db ? ResolvePlanetSubobj(db, planetId) : nullptr;
+            if (!subobj)
+                return;  // no knowledge entry: the writer returns without writing too
+            const auto st = ReadSpeciesSlotState(subobj, key);
+            if (st.count >= need)
+                return;  // already at the requirement (the scanner should not offer it) -> plain +1
             delta = static_cast<std::uint8_t>(need - st.count);
             spdlog::info("InstantScan: planet 0x{:08X} species 0x{:08X} ({}) scan count {} -> {} in this one scan "
                          "(game requirement untouched; the game's own scan routine completes it)",
