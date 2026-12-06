@@ -3003,8 +3003,22 @@ namespace Papyrus
         // end in Papyrus (Game.IncrementStat, see _ReconcilePlanetsScanned). Per-planet counting here
         // mis-counted moons (ScanCompletePlanet pre-creates their entries) and never covered the current
         // world, which CompletePlanet surveys without ever discovering.
+        // Same guard as the barren sweep (review M2): a planet the GAME already counts at 100% is not
+        // discovered again either, whatever our own record says — the discover's internal survey check
+        // would send survey-complete a second time. This matters since "fully marked" became count-
+        // based: a species finished by hand with fewer scans than the base requirement (perks), or
+        // one scanned under Instant Scan and not yet topped up, no longer reads as fully marked here.
+        // No knowledge entry -> totals unreadable -> not complete -> the discover runs (it creates it).
         if (!Engine::IsPlanetFullyMarked(planetId))
-            Engine::ScanCompletePlanet(0, planetId, 1);
+        {
+            const auto totals = Engine::ReadSurveyTotals(planetId);
+            if (totals.Complete())
+                spdlog::info("DiscoverPlanetEntry: planet 0x{:08X} already at 100% by the game's own totals ({}/{}) "
+                             "-> discover skipped, survey-complete not fired again",
+                             planetId, totals.scanned, totals.total);
+            else
+                Engine::ScanCompletePlanet(0, planetId, 1);
+        }
         spdlog::debug("DiscoverPlanetEntry: planet=0x{:08X} planetId=0x{:08X}",
                      planetForm->GetFormID(), planetId);
         return 1;
