@@ -39,46 +39,103 @@ verified.
 
 ## [Unreleased]
 
-Fixes from the December 2026 whole-mod review (DLL + Papyrus; ESM unchanged). Not yet verified
-in-game as a set.
+Bug-fix release plus one new Settings toggle. Same target as v1.6.0 — **Starfield 1.16.244.0 /
+SFSE 0.2.21** (the plugin still declares 1.16.236.0 / 1.16.242.0 / 1.16.244.0; `CompatibleVersions`
+is unchanged). **DLL + Papyrus + ESM** update: the ESM gains ONE new record (the Instant Scan toggle,
+GPOF `0x80E`); every existing record and FormID is byte-identical, so saves and the Hand Scanner /
+Orbital Scanner settings carry over.
+
+> **Behaviour change on upgrade.** v1.6.0 forced "one hand scan completes a species" on everyone.
+> That is now the **Instant Scan** setting and it is **off by default**: after updating, hand scanning
+> needs the game's normal number of scans unless you turn Instant Scan on in Settings > Gameplay.
+> Species you already completed with one scan under v1.6.0 are kept complete (see "Instant Scan
+> results are permanent" below).
+
+In-game status (author's save, SFSE log checked): single-planet completion, re-run, partly scanned
+species, the toggles, Hand Scanner auto-complete, the outpost unlock and one full galaxy run are
+verified. **Not yet verified in-game:** the survey-mission and trait-mission protection, the "scan a
+creature" quest re-check, and the Instant Scan stored-count fix.
+
+### Added
+
+- **Instant Scan setting** (Settings > Gameplay, GPOF `0x80E`, default **off**) — one hand scan
+  completes a plant or creature. Independent of the Hand Scanner and Orbital Scanner settings. Off
+  restores the scan counts the game loaded (vanilla, or whatever another mod set). Applied after
+  every game load, when a loading screen closes, and when the Pause/Settings menu closes.
 
 ### Fixed
 
+- **Outpost Greenhouse and Animal Husbandry** — plants and creatures completed by the mod can now
+  be selected for outpost farming, with the same Botany / Zoology rank the game itself requires.
+  v1.6.0 left out the scan markers those builders check. Re-running a completion upgrades planets
+  that an older version completed.
+- **Instant Scan results are permanent** — the game does not store "fully scanned"; it stores a
+  scan count and compares it with the number currently required. A species completed with one scan
+  (every hand scan under v1.6.0) was stored with a count of 1, so it would stop counting, and its
+  planet would drop below 100%, as soon as one-scan mode was off. The mod now stores the full normal
+  count (8 in the base game) straight after such a scan, and checks every discovered planet after
+  each load, loading screen and Settings close, which repairs v1.6.0 saves without any command.
+  Only the count is raised: no extra XP, scan event, Statistics or survey-complete.
 - **Trait missions no longer get stranded** — traits are now discovered the way the game's own
   script does it (`Planet.SetTraitKnown`, trait XP, and the `SQ_PlanetTraitDiscovered` event), so
-  an accepted mission-board trait mission completes when a command discovers its trait.
-- **Survey missions are protected** — remote scopes skip the target planet of an accepted survey
-  mission (the game only finishes it when the ship is there), and refuse to run while the ship sits
-  at a mission target (other planets would lose their Survey Data slates).
-- **Survey-complete fires once** — the survey check now uses the game's own scanned/total counts,
-  and is skipped for a planet that was already at 100%, so a re-run cannot send a second
-  survey-complete (duplicate slate handling / "Planets Fully Surveyed").
-- **Species re-runs are true no-ops** — a fully scanned species is not written again and sends no
-  scan event or XP; a species finished from a partial hand scan no longer counts as a new unique
-  creature.
-- **"Scan a creature" radiant quests** are asked to re-check their target after creatures are
-  completed on the current planet.
-- **Unreadable plugin data fails closed** — the barren / life / galaxy commands refuse with a
-  message instead of treating every world as barren.
-- **Instant Scan** is re-read when a loading screen closes; the Hand Scanner hook backs off for a
-  few seconds while its toggle is off; a hand scan inside an interior no longer shows a "leave your
-  ship" style message.
-
-- **Instant Scan results are permanent** — Instant Scan now means "scan once, stored as the number
-  of scans the game normally requires". Before, a species scanned once with Instant Scan on was
-  stored by the game with a scan count of 1, so it (and its planet's survey) stopped counting when
-  Instant Scan was turned off. The mod now stores the full normal count (8) the moment the scan
-  completes, silently (no extra XP / event / Statistics), and re-checks every discovered planet
-  after each load, loading screen and Settings close — which also repairs saves from versions where
-  Instant Scan was always on. The plugin files' galaxy data is now read on a background thread at
-  startup (it used to be read on first command) so this works before any command has run.
+  an accepted mission-board trait mission can complete when a command discovers its trait. v1.6.0
+  marked the trait known without the event.
+- **Survey missions are protected** — `CompleteSystem`, `CompleteBarrenPlanets`,
+  `CompleteLifePlanets`, `CompleteAllPlanets` and an Orbital Scanner scan of a body your ship is not
+  at now skip the target planet of an accepted survey mission (the game only finishes the mission
+  when the ship is there), and refuse to run while your ship is at a mission target (the game would
+  withhold the other planets' Survey Data slates). A notification says what was skipped.
+  `CompletePlanet` on the target itself is unaffected.
+- **Survey-complete is sent once** — whether to send it is now decided from the game's own
+  scanned / total counts, and it is not sent for a planet that was already at 100%. In v1.6.0 a
+  planet you had fully surveyed by hand could get a second survey-complete from a command (another
+  Survey Data slate and +1 "Planets Fully Surveyed").
+- **Re-running a completion changes nothing** — a species that is already fully scanned is no
+  longer written again (v1.6.0 added to its stored scan count on every run; no visible effect, but
+  save data no real scan produces).
+- **Partly scanned species are counted** — a plant or creature you had scanned a few times by hand
+  and the mod then finished now counts in "Flora / Fauna Fully Scanned". v1.6.0 finished it without
+  counting it. "Unique Creatures Scanned" is not raised again for it (your first hand scan already
+  counted it).
+- **"Scan a creature" radiant quests** (`RQ_Settlement_Scan_01`, `RQ_OE_Scan_01`) are asked to
+  re-check their target after creatures are completed on the planet you are on. Only when the quest
+  has a living target creature loaded; otherwise it is left alone.
+- **Unreadable plugin data fails closed** — `CompleteBarrenPlanets`, `CompleteLifePlanets` and
+  `CompleteAllPlanets` refuse with a message if the game's plugin files could not be read, instead
+  of treating every world as barren.
+- **Interior message** — a typed command inside a building or cave now says "Go outside first"
+  instead of "Exit your ship first", and Hand Scanner auto-complete stays silent there.
 
 ### Changed
 
+- **Completions award the game's XP** — scan XP for each creature and organic plant the mod
+  completes, and trait XP for each trait it discovers, the same amounts a real scan gives. v1.6.0
+  awarded neither. A galaxy-wide run therefore awards a large amount of XP in one go.
+- **Statistics come from the game's own scan event** — "Flora / Fauna Fully Scanned" and "Unique
+  Creatures Scanned" are raised by the game's handler for the scan event the mod now sends, one per
+  species, instead of being written directly (the direct write remains only as a fallback).
+- The plugin files' galaxy data is read on a background thread at startup (v1.6.0 read it on the
+  first command).
 - Natives that write the knowledge database are bound not tasklet-callable, like the game's own
-  `SetTraitKnown` / `SetScanned`.
-- More SFSE log lines (`SurveyCheck[...]`, `Species[planet ...]`, `Traits[...]`, `SurveyMission:`,
-  `ScanQuest[...]`, `Toggle sync:`) so a log shows what each completion did.
+  `SetTraitKnown` / `SetScanned`. This does not put them on the main thread; taking the game's
+  knowledge-database lock around the mod's writes is still open.
+- More SFSE log lines (`SurveyCheck[...]`, `Species[planet ...]`, `Traits[...]`, `Stats[...]`,
+  `SurveyMission:`, `ScanQuest[...]`, `InstantScan:`, `InstantScanRepair:`, `EsmWarmup:`,
+  `Toggle sync:`) so a log shows what each completion did, including the Statistics before and
+  after.
+
+### Internal (no behavior change)
+
+- **CommonLibSF** now tracks `libxse/commonlibsf` main (`9d090c4`) instead of the
+  `pjmagee/commonlibsf` fork, whose changes were merged upstream. Every bound or probed `RE::ID` is
+  unchanged (pinned by `static_assert`s). Not a new game / SFSE target.
+- Build pins: zlib `v1.3.2`, xmake `3.1.2` in CI, Nexus upload action pinned to a commit.
+- The Hand Scanner hook stops dispatching to Papyrus for 10 seconds after its toggle reads off
+  (cleared at once when the Pause/Settings menu or a loading screen closes).
+- Offline validation: 10 perk-gated marker cases and a gating-perk check added to
+  `test/ValidateMarkers.cpp`; the plugin reader reports parse health.
+- A temporary `DiagOutpost` diagnostic command was added and removed again within this cycle.
+- Repo tooling/docs only: Nexus FAQ, how-it-works drafts, C++ agent skills, RE notes.
 
 ## [1.6.0] — 2026-07-19
 
