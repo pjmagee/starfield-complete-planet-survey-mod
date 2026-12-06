@@ -54,10 +54,11 @@ Orbital Scanner settings carry over.
 > done without storing them as done.
 
 In-game status (author's save, SFSE log checked): single-planet completion, re-run, partly scanned
-species, the toggles, Hand Scanner auto-complete, the outpost unlock and one full galaxy run are
-verified. **Not yet verified in-game:** the survey-mission and trait-mission protection, the "scan a
-creature" quest re-check, the refusal on unreadable plugin data, and Instant Scan in its final form
-(the scan-step hook and the old-save repair).
+species, the toggles, Hand Scanner auto-complete, the outpost unlock, one full galaxy run, and
+Instant Scan in its final form on a plant (toggle leaves the survey unchanged; one scan completes)
+are verified. **Not yet verified in-game:** the survey-mission and trait-mission protection, the
+"scan a creature" quest re-check, the refusal on unreadable plugin data, Instant Scan on a creature,
+and the old-save repair.
 
 ### Added
 
