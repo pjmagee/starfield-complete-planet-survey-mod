@@ -98,9 +98,10 @@ no resources on it.
 
 ## Watch the XP
 
-Surveying gives XP, and finishing the whole galaxy in one go gives a pile of it. On a fresh character a
-single `all` run can shoot you up to around level 80, which makes the early game a walkover. Worth knowing
-before you pull the trigger.
+Surveying gives XP, and finishing the whole galaxy in one go gives a pile of it: survey XP for every
+world, plus scan XP for every plant and creature and trait XP for every trait. On a fresh character a
+single `all` run can shoot you up to around level 80 or beyond, which makes the early game a walkover.
+Worth knowing before you pull the trigger.
 
 If you'd rather skip the levels:
 
@@ -151,7 +152,8 @@ Three toggles under Settings > Gameplay, all off by default:
 - **Orbital Scanner** — scanning a planet or moon on the star map finishes that world, and the info
   panel updates to 100% on the spot.
 - **Instant Scan** — one hand scan fully completes a plant or creature instead of several. Works on
-  its own; off means vanilla scanning.
+  its own; off means vanilla scanning. Anything you completed with one scan stays complete when you
+  turn it off.
 
 Leave them off to do everything by command.
 
@@ -176,9 +178,10 @@ stores the result exactly as if you had done the scans yourself.
 No. Completed surveys are ordinary vanilla save data. Remove the mod and everything stays surveyed.
 
 **Is the XP a cheat the mod adds?**
-The XP is the game's own reward for surveying — the mod completes lifeless worlds through the
-engine's own survey routine, and that routine grants the XP. The mod adds nothing on top. See
-"Watch the XP" above before running the whole galaxy.
+It is the game's own XP, in the game's own amounts, and nothing extra. Lifeless worlds are completed
+through the engine's own survey routine, which grants the survey XP. For every plant, creature and
+trait a command completes, the mod awards the same scan XP and trait XP a real scan would have given
+you. See "Watch the XP" above before running the whole galaxy.
 
 **Does running a command twice double anything?**
 No. Re-runs detect the work is already done and do nothing — no double XP, no inflated statistics.

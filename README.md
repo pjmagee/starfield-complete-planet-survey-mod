@@ -36,7 +36,7 @@ outlines and the in-world trait pillars refresh on the next area load.
 Optional **Settings > Gameplay** toggles, all off by default: **Hand Scanner** (scanning any single plant
 or creature completes that whole world), **Orbital Scanner** (a star-map scan completes that world), and
 **Instant Scan** (one hand scan completes a species, the built-in equivalent of the Instant Scan mod; off
-means vanilla scanning).
+means vanilla scanning, and anything completed with one scan stays complete).
 
 Full command reference: [docs/COMPLETION-COMMANDS.md](docs/COMPLETION-COMMANDS.md). Playstyle guide and
 the Nexus page text: [docs/MOD-DESCRIPTION.md](docs/MOD-DESCRIPTION.md).
