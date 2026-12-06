@@ -56,9 +56,10 @@ Orbital Scanner settings carry over.
 In-game status (author's save, SFSE log checked): single-planet completion, re-run, partly scanned
 species, the toggles, Hand Scanner auto-complete, the outpost unlock, one full galaxy run, and
 Instant Scan in its final form on a plant (toggle leaves the survey unchanged; one scan completes)
-are verified. **Not yet verified in-game:** the survey-mission and trait-mission protection, the
-"scan a creature" quest re-check, the refusal on unreadable plugin data, Instant Scan on a creature,
-and the old-save repair.
+are verified, as are a trait mission finishing from `CompleteSystem "traits"` and a survey mission
+finishing from `CompletePlanet` at its planet. **Not yet verified in-game:** survey missions finished
+by the system / galaxy commands and the Orbital Scanner, the "scan a creature" quest re-check, the
+refusal on unreadable plugin data, Instant Scan on a creature, and the old-save repair.
 
 ### Added
 
@@ -88,12 +89,22 @@ and the old-save repair.
   script does it (`Planet.SetTraitKnown`, trait XP, and the `SQ_PlanetTraitDiscovered` event), so
   an accepted mission-board trait mission can complete when a command discovers its trait. v1.6.0
   marked the trait known without the event.
-- **Survey missions are protected** — `CompleteSystem`, `CompleteBarrenPlanets`,
-  `CompleteLifePlanets`, `CompleteAllPlanets` and an Orbital Scanner scan of a body your ship is not
-  at now skip the target planet of an accepted survey mission (the game only finishes the mission
-  when the ship is there), and refuse to run while your ship is at a mission target (the game would
-  withhold the other planets' Survey Data slates). A notification says what was skipped.
-  `CompletePlanet` on the target itself is unaffected.
+- **Survey missions are finished for you** — the game completes a mission-board "Survey <planet>"
+  mission only at the moment the planet reaches 100%, and only if your ship is at that planet. In
+  v1.6.0 a system / galaxy command or a star-map scan that completed the planet from elsewhere left
+  the mission impossible to finish. Now every command ends by calling the game's own
+  `MissionComplete()` on any accepted survey mission whose planet is fully surveyed, so the mission
+  pays out wherever your ship is. This also finishes a mission an older version left stuck: run any
+  completion command once. A planet completed with your ship elsewhere also gives its Survey Data
+  slate, which a hand-played mission does not.
+- **Other planets keep their Survey Data when you are at a mission planet** — the game withholds
+  the slate and survey XP from every planet that completes while your ship is at an unfinished
+  survey-mission planet. `CompleteSystem`, `CompleteBarrenPlanets`, `CompleteLifePlanets` and
+  `CompleteAllPlanets` now complete that planet first, finish its mission, and only then touch the
+  rest. They stop with a notification, before touching any other planet, when they cannot finish
+  it: the requested categories leave it under 100%, or the planet is outside the command (a living
+  world for `CompleteBarrenPlanets`, a barren one for `CompleteLifePlanets`). An Orbital Scanner
+  scan of a different body is skipped while you are at an unfinished mission planet.
 - **Survey-complete is sent once** — whether to send it is now decided from the game's own
   scanned / total counts, and it is not sent for a planet that was already at 100%. In v1.6.0 a
   planet you had fully surveyed by hand could get a second survey-complete from a command (another

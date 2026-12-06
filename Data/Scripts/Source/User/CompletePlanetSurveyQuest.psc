@@ -135,70 +135,196 @@ MissionParentScript Function _MBParent() global
     Return mp
 EndFunction
 
-; The target planets of every ACCEPTED, still-open mission-board survey mission (review H2).
-; Why they matter: the game completes such a mission only inside its OnPlayerPlanetSurveyComplete
-; handler, and only if the SHIP is at the target planet when that one-shot event arrives
-; (MissionSurveyQuestScript: "if currentShipPlanet == targetPlanet -> MissionComplete()"). Completing
-; the target from anywhere else spends the event and leaves the mission unfinishable. So remote
-; scopes leave these planets alone; CompletePlanet on the planet itself is the vanilla-shaped path.
-Planet[] Function _AcceptedSurveyMissionTargets() global
-    Planet[] targets = new Planet[0]
-    MissionParentScript mp = _MBParent()
-    If mp == None
-        Return targets
+; SURVEY MISSIONS ("Survey <planet> in <system>", mission boards) — the mod FINISHES them (owner's
+; direction 2026-12-06: "our mod SHOULD WORK for these quests"; this replaces the first H2 fix, which
+; skipped the target planets and refused to run with the ship at one).
+; What the game does (MissionSurveyQuestScript / MissionQuestScript / SQ_ParentScript, base sources):
+;   - A survey mission completes ONLY inside its OnPlayerPlanetSurveyComplete handler, and only if the
+;     SHIP is at the target planet when that one-shot event arrives. A target that reaches 100% with
+;     the ship elsewhere leaves the mission unfinishable by the game.
+;   - MissionQuestScript.MissionComplete() is the public function that handler calls. It is latched
+;     (PlayerAcceptedQuest && !PlayerFailedQuest && !PlayerCompletedQuest, under the mission's own
+;     LockGuard), so a second call — ours racing the game's handler — pays nothing twice. It sets the
+;     completion stage (the reward) and stops the quest. It waits ~1 s inside when the game is not paused.
+;   - SQ_Parent.CheckCompletePlanetSurvey stamps a completed planet's reward as given and THEN skips the
+;     Survey Data slate + survey XP while MB_Parent.IsPlanetSurveyTarget(playerShip) is true. It tests
+;     where the SHIP is, not which planet completed.
+; So:  (a) every command ends with _FinishSurveyMissions: any accepted mission whose target planet is
+;          at 100% gets MissionComplete(). That covers a target completed from afar, and un-sticks a
+;          mission whose target an older version of the mod (or anything else) completed remotely.
+;      (b) a command that reaches OTHER planets first settles the mission planet the ship is at
+;          (_ShipMissionBlocksRun): complete it, finish the mission, wait until the game no longer
+;          counts the ship as "at a mission target", and only then touch the other planets — so they
+;          keep their slates. It stops (and says why) only when it cannot finish that planet: the
+;          planet is outside the command's scope, or the requested categories do not reach 100%.
+; Known difference from a hand-played mission: a target completed with the ship ELSEWHERE also gets
+; its Survey Data slate (the ship is not at a target, so the game does not withhold it).
+; Fail-open: MB_Parent not resolving (logged by _MBParent) means no mission handling, never a block.
+bool Function _IsOpenSurveyMission(MissionSurveyQuestScript akMission) global
+    Return akMission != None && akMission.IsRunning() && akMission.PlayerAcceptedQuest && !akMission.PlayerCompletedQuest && !akMission.PlayerFailedQuest
+EndFunction
+
+Planet Function _SurveyMissionTarget(MissionSurveyQuestScript akMission) global
+    LocationAlias targetAlias = akMission.TargetPlanetLocation
+    If targetAlias == None
+        Return None
     EndIf
-    MissionSurveyQuestScript[] qs = mp.surveyQuests
+    Location targetLoc = targetAlias.GetLocation()
+    If targetLoc == None
+        Return None
+    EndIf
+    Return targetLoc.GetCurrentPlanet()
+EndFunction
+
+; The accepted, still-open survey mission whose target is the planet the ship (or the player) is at.
+MissionSurveyQuestScript Function _SurveyMissionAtShip(MissionParentScript akParent) global
+    MissionSurveyQuestScript[] qs = akParent.surveyQuests
     If qs == None
-        Return targets
+        Return None
     EndIf
+    Planet shipPlanet = None
+    SpaceshipReference ship = Game.GetPlayerHomeSpaceShip()
+    If ship != None
+        shipPlanet = ship.GetCurrentPlanet()
+    EndIf
+    Planet playerPlanet = Game.GetPlayer().GetCurrentPlanet()
     int i = 0
     While i < qs.Length
         MissionSurveyQuestScript q = qs[i]
-        If q != None && q.IsRunning() && q.PlayerAcceptedQuest && !q.PlayerCompletedQuest && !q.PlayerFailedQuest
-            LocationAlias targetAlias = q.TargetPlanetLocation
-            If targetAlias != None
-                Location targetLoc = targetAlias.GetLocation()
-                If targetLoc != None
-                    Planet tp = targetLoc.GetCurrentPlanet()
-                    If tp != None && targets.Find(tp) < 0
-                        targets.Add(tp)
-                        CompletePlanetSurveyNative.DebugLog("SurveyMission: accepted mission " + q + " targets " + tp)
-                    EndIf
+        If _IsOpenSurveyMission(q)
+            Planet tp = _SurveyMissionTarget(q)
+            If tp != None && (tp == shipPlanet || tp == playerPlanet)
+                Return q
+            EndIf
+        EndIf
+        i += 1
+    EndWhile
+    Return None
+EndFunction
+
+; (a) Finish every accepted survey mission whose target planet is fully surveyed. Returns how many
+; were handed to the game's MissionComplete(). Each call blocks ~1 s (the game's own wait). Safe to
+; call at any time and from any command: the game's function is latched (see the block above).
+int Function _FinishSurveyMissions(string asCommand) global
+    MissionParentScript mp = _MBParent()
+    If mp == None
+        Return 0
+    EndIf
+    MissionSurveyQuestScript[] qs = mp.surveyQuests
+    If qs == None
+        Return 0
+    EndIf
+    int finished = 0
+    int i = 0
+    While i < qs.Length
+        MissionSurveyQuestScript q = qs[i]
+        If _IsOpenSurveyMission(q)
+            Planet tp = _SurveyMissionTarget(q)
+            If tp != None && tp.GetSurveyPercent() >= 1.0
+                CompletePlanetSurveyNative.DebugLog("SurveyMission: " + asCommand + " — " + q + " targets " + tp + ", which is fully surveyed -> calling the game's MissionComplete() (reward + quest shutdown are the game's own)")
+                q.MissionComplete()
+                If q.PlayerCompletedQuest
+                    CompletePlanetSurveyNative.DebugLog("SurveyMission: " + q + " completed (PlayerCompletedQuest=True, running=" + q.IsRunning() + ")")
+                    finished += 1
+                Else
+                    CompletePlanetSurveyNative.DebugLogError("SurveyMission: " + q + " did NOT complete — MissionComplete() returned with PlayerCompletedQuest still False (accepted=" + q.PlayerAcceptedQuest + " failed=" + q.PlayerFailedQuest + ")")
                 EndIf
             EndIf
         EndIf
         i += 1
     EndWhile
-    Return targets
+    Return finished
 EndFunction
 
-; Remote scopes (system / galaxy / star-map scan of another body) must not run while the ship sits at
-; a survey-mission target (review H2): SQ_Parent.CheckCompletePlanetSurvey stamps a planet's reward as
-; given and THEN skips the slate when MB_Parent.IsPlanetSurveyTarget(playerShip) is true — it tests
-; where the SHIP is, not which planet completed. Every other planet completed from here would lose its
-; Survey Data slate and survey XP for good. The test is the game's own function on the player's ship,
-; plus the accepted-target list against the planet the player is at. Returns True (after telling the
-; player) to refuse.
-bool Function _RefuseRemoteAtMissionTarget(Planet[] akTargets, string asCommand, bool abNotify = true) global
-    bool atTarget = False
-    Planet here = Game.GetPlayer().GetCurrentPlanet()
-    If here != None && akTargets.Find(here) >= 0
-        atTarget = True
-    Else
-        MissionParentScript mp = _MBParent()
-        SpaceshipReference ship = Game.GetPlayerHomeSpaceShip()
-        If mp != None && ship != None && mp.IsPlanetSurveyTarget(ship)
-            atTarget = True
+; Is akPlanet in the plugin-file life-planet list? (Scope test for the barren / life commands; only
+; used in the rare ship-at-a-mission-planet case. Rebuilds the life enumeration — callers enumerate
+; their own work list afterwards, per the enumerate-first invariant.)
+bool Function _IsLifePlanet(Planet akPlanet) global
+    int target = akPlanet.GetFormID()
+    int n = CompletePlanetSurveyNative.EnumerateLifePlanets()
+    int i = 0
+    While i < n
+        If CompletePlanetSurveyNative.GetLifePlanetFormIdAt(i) == target
+            Return True
         EndIf
-    EndIf
-    If !atTarget
+        i += 1
+    EndWhile
+    Return False
+EndFunction
+
+; (b) Settle the survey mission at the SHIP's planet before a command touches other planets.
+; aiScope: 0 = the mission planet is always in the command's scope (system / whole galaxy),
+;          1 = barren worlds only, 2 = life worlds only, -1 = never complete it from here (the
+;          star-map auto-complete of ANOTHER body — completing the planet you are at because you
+;          scanned a different one would be a surprise).
+; Returns True when the caller must STOP (the player has been told why, unless abNotify=false);
+; False when the ship is not at a survey-mission target (any more) and the run may go on.
+bool Function _ShipMissionBlocksRun(string asCategories, string asCommand, int aiScope, int aiGeneration, bool abNotify = true) global
+    MissionParentScript mp = _MBParent()
+    If mp == None
         Return False
     EndIf
-    CompletePlanetSurveyNative.DebugLog(asCommand + ": REFUSED — the ship is at a survey-mission target (player planet " + here + "). Completing other planets from here would lose their survey slates (the game's survey-complete script checks the ship's position). Nothing was changed.")
-    If abNotify
-        Debug.Notification("Your ship is at a survey mission target. Run this from a different planet.")
+    SpaceshipReference ship = Game.GetPlayerHomeSpaceShip()
+    MissionSurveyQuestScript q = _SurveyMissionAtShip(mp)
+    If q == None && (ship == None || !mp.IsPlanetSurveyTarget(ship))
+        Return False   ; the normal case: no survey mission where the ship is
     EndIf
-    Return True
+    If q != None
+        Planet target = _SurveyMissionTarget(q)
+        If target.GetSurveyPercent() < 1.0
+            bool inScope = (aiScope == 0)
+            If aiScope == 1
+                inScope = !_IsLifePlanet(target)
+            ElseIf aiScope == 2
+                inScope = _IsLifePlanet(target)
+            EndIf
+            If !inScope
+                CompletePlanetSurveyNative.DebugLog(asCommand + ": STOPPED, nothing changed — the ship is at survey-mission planet " + target + " (" + q + "), which this command does not cover. Other planets completed from here would lose their Survey Data slates (the game withholds them while the ship is at a mission target). Complete this planet first (CompletePlanet, all categories).")
+                If abNotify
+                    Debug.Notification("You are at a survey mission planet. Complete this planet first, then run this again.")
+                EndIf
+                Return True
+            EndIf
+            ; Mission planet first: the ship is here, so the game's own handler completes the mission
+            ; when the planet reaches 100% (and _FinishSurveyMissions below makes sure of it).
+            Planet playerPlanet = Game.GetPlayer().GetCurrentPlanet()
+            CompletePlanetSurveyNative.DebugLog(asCommand + ": the ship is at survey-mission planet " + target + " (" + q + ") — completing it first so the mission finishes before any other planet is touched")
+            float pct = _CompletePlanetForm(target, asCategories, target != playerPlanet)
+            If pct < 1.0 && target != playerPlanet
+                Utility.Wait(1.0)   ; a never-visited body's knowledge entry is created asynchronously
+                pct = _CompletePlanetForm(target, asCategories, false)
+            EndIf
+            If pct < 1.0
+                CompletePlanetSurveyNative.DebugLog(asCommand + ": STOPPED after the mission planet — categories [" + asCategories + "] left " + target + " at " + (pct * 100) as int + "%, so the mission is still open and the ship still counts as at a mission target. No other planet was touched (they would lose their Survey Data slates). Complete this planet first (CompletePlanet, all categories).")
+                If abNotify
+                    Debug.Notification("Stopped at this survey mission planet: finish it first (Complete Planet, all), then run this again.")
+                EndIf
+                Return True
+            EndIf
+        EndIf
+        _FinishSurveyMissions(asCommand)
+    EndIf
+    ; The game's own test decides when the other planets are safe: wait (bounded) for the finished
+    ; mission to shut down. Utility.Wait only runs once the console / menus are closed, like every
+    ; other wait in these commands.
+    int tries = 0
+    While ship != None && mp.IsPlanetSurveyTarget(ship) && tries < 20
+        Utility.Wait(0.5)
+        tries += 1
+    EndWhile
+    If ship != None && mp.IsPlanetSurveyTarget(ship)
+        CompletePlanetSurveyNative.DebugLogError(asCommand + ": STOPPED — the game still counts the ship as at a survey-mission target after the mission was completed (waited " + tries + " x 0.5 s). No other planet was touched.")
+        If abNotify
+            Debug.Notification("The survey mission here did not close. Nothing else was changed. Check the SFSE log.")
+        EndIf
+        Return True
+    EndIf
+    If !CompletePlanetSurveyNative.IsRunActive(aiGeneration)
+        CompletePlanetSurveyNative.DebugLog(asCommand + ": gate lost while finishing the survey mission at the ship's planet — aborting without touching the caches")
+        Return True
+    EndIf
+    CompletePlanetSurveyNative.DebugLog(asCommand + ": survey mission at the ship's planet is finished (ship no longer at a mission target) — continuing with the rest of the run")
+    Return False
 EndFunction
 
 ; M4: the "scan a creature" radiant quests (rq_scancreaturesscript) advance ONLY inside their
@@ -384,6 +510,9 @@ Function _CompletePlanetCore(string asCategories, int aiGeneration, bool abAuto 
     ; async re-discover (ID_102650) would evict freshly written species markers (green -> blue).
     float surveyAfter = _CompletePlanetForm(currentPlanet, asCategories, false)
     Debug.Notification("Planet survey: " + (surveyAfter * 100) as int + "%")
+    ; Survey mission on this planet: the game's own handler finishes it (the ship is here). This is
+    ; the belt to that braces — and it finishes a mission whose target was completed from afar earlier.
+    _FinishSurveyMissions("CompletePlanet")
 EndFunction
 
 ; Complete ONE planet (by Planet object) for the given categories — the shared core of BOTH the
@@ -480,12 +609,11 @@ Function _CompleteSystemCore(string asCategories, int aiGeneration) global
         Debug.Notification("Travel to a planet or moon in this system first.")
         Return
     EndIf
-    ; H2: survey-mission protection (see _AcceptedSurveyMissionTargets / _RefuseRemoteAtMissionTarget).
-    Planet[] missionTargets = _AcceptedSurveyMissionTargets()
-    If _RefuseRemoteAtMissionTarget(missionTargets, "CompleteSystem")
+    ; Survey mission at the ship's planet: finish it first (see _ShipMissionBlocksRun). The ship's
+    ; planet is always in this system, so it is always in scope.
+    If _ShipMissionBlocksRun(asCategories, "CompleteSystem", 0, aiGeneration)
         Return
     EndIf
-    int missionSkipped = 0
     ; ENUMERATE-FIRST invariant (issue #13): build this run's own work list before consuming any
     ; index — never walk a list a previous run built. 0 = the anchor is unknown to the ESM galaxy
     ; map (or the parse degraded) — refuse, don't half-run.
@@ -525,11 +653,6 @@ Function _CompleteSystemCore(string asCategories, int aiGeneration) global
                 resolveMisses += 1
                 CompletePlanetSurveyNative.DebugLog("_CompleteSystemCore: system-list formId " + pid + " did not resolve to a Planet — body skipped (plugin removed, or a stale runtime remap?)")
             EndIf
-        ElseIf missionTargets.Find(p) >= 0
-            ; H2: an accepted survey mission targets this body and the ship is not there — completing
-            ; it from here would spend the one event the mission waits for. Leave it for the player.
-            missionSkipped += 1
-            CompletePlanetSurveyNative.DebugLog("CompleteSystem: SKIPPED " + p + " — target of an accepted survey mission; complete it on the planet (Complete Planet there) so the mission finishes")
         Else
             If p.GetSurveyPercent() >= 1.0
                 preComplete += 1
@@ -559,7 +682,7 @@ Function _CompleteSystemCore(string asCategories, int aiGeneration) global
         While i < n
             int fpid = CompletePlanetSurveyNative.GetSystemPlanetFormIdAt(i)
             Planet fp = Game.GetForm(fpid) as Planet
-            If fp != None && fp.GetSurveyPercent() < 1.0 && missionTargets.Find(fp) < 0
+            If fp != None && fp.GetSurveyPercent() < 1.0
                 _CompletePlanetForm(fp, asCategories, false)
             EndIf
             i += 1
@@ -587,9 +710,10 @@ Function _CompleteSystemCore(string asCategories, int aiGeneration) global
     EndIf
 
     float secs = Utility.GetCurrentRealTime() - t0
-    CompletePlanetSurveyNative.DebugLog("CompleteSystem[" + asCategories + "]: " + n + " system bodies processed, at-100% " + preComplete + " -> " + postComplete + " (" + worlds + " newly completed), " + resolveMisses + " unresolved, " + missionSkipped + " survey-mission targets skipped, in " + secs + "s")
-    If missionSkipped > 0
-        Debug.Notification("Skipped " + missionSkipped + " survey mission target(s). Finish those on the planet.")
+    CompletePlanetSurveyNative.DebugLog("CompleteSystem[" + asCategories + "]: " + n + " system bodies processed, at-100% " + preComplete + " -> " + postComplete + " (" + worlds + " newly completed), " + resolveMisses + " unresolved, in " + secs + "s")
+    int missionsFinished = _FinishSurveyMissions("CompleteSystem")   ; a mission whose target this run completed from afar
+    If missionsFinished > 0
+        CompletePlanetSurveyNative.DebugLog("CompleteSystem: " + missionsFinished + " survey mission(s) finished")
     EndIf
     If worlds > 0
         _ShowResult("Done. " + worlds + " of " + n + " worlds newly fully surveyed.")
@@ -659,23 +783,15 @@ int Function _CompleteBarrenPlanetsCore(string asCategories, bool abShowResult, 
         Debug.Notification("Could not read the game's planet data. Nothing was changed. Check the SFSE log.")
         Return 0
     EndIf
-    ; H2: survey-mission protection. Refuse while the ship sits at a mission target (every other
-    ; planet would lose its slate), and keep the accepted missions' target planets OUT of the native
-    ; barren list (sweep + trait pass) so their one survey-complete event is not spent from afar.
-    Planet[] missionTargets = _AcceptedSurveyMissionTargets()
-    If _RefuseRemoteAtMissionTarget(missionTargets, "CompleteBarrenPlanets")
+    ; Survey mission at the ship's planet: finish it first when it is a barren world; a living one is
+    ; outside this command, so the run stops there (see _ShipMissionBlocksRun).
+    If _ShipMissionBlocksRun(asCategories, "CompleteBarrenPlanets", 1, aiGeneration, abShowResult)
         Return 0
     EndIf
     int[] statsBefore = _StatsSnapshot()   ; Statistics evidence for the log (see _LogStatsDelta)
+    ; Nothing is kept out of the native barren list any more (survey-mission targets are completed and
+    ; their missions finished at the end of the run); clear whatever an older run left there.
     CompletePlanetSurveyNative.ClearExcludedPlanets()
-    int mt = 0
-    While mt < missionTargets.Length
-        CompletePlanetSurveyNative.ExcludePlanet(missionTargets[mt] as Form)
-        mt += 1
-    EndWhile
-    If missionTargets.Length > 0
-        CompletePlanetSurveyNative.DebugLog("CompleteBarrenPlanets: " + missionTargets.Length + " accepted survey-mission target planet(s) excluded from the sweep — complete those on the planet")
-    EndIf
     ; Immersive framing as a MODAL popup — the CK-authored MESG record CPSRecallMessage (0x807),
     ; NOT a toast. A toast would be buried under the cascade of native "<Planet> Survey Data"
     ; notifications that drains over several minutes. Message.Show() is modal and blocks until the
@@ -850,10 +966,11 @@ int Function _CompleteBarrenPlanetsCore(string asCategories, bool abShowResult, 
     ; abort/straggler triage stays possible: sweepCompleted = this-run sweep successes (0 when no
     ; resources sweep ran), barrenEnumerated = the galaxy-absolute barren list the trait pass walked
     ; (0 when no trait pass ran), newlyAt100 = this run's completion metric (see WORK vs METRICS above).
-    CompletePlanetSurveyNative.DebugLog("Sweep result: sweepCompleted=" + n + " barrenEnumerated=" + barrenEnumerated + " newlyAt100=" + fullyComplete + " traitsMarked=" + traitsMarked + " (each: game SetTraitKnown + trait XP + SQ_PlanetTraitDiscovered event) stragglersUnresolved=" + failedCount + " notAttempted=" + notAttempted + " surveyMissionTargetsExcluded=" + missionTargets.Length)
+    CompletePlanetSurveyNative.DebugLog("Sweep result: sweepCompleted=" + n + " barrenEnumerated=" + barrenEnumerated + " newlyAt100=" + fullyComplete + " traitsMarked=" + traitsMarked + " (each: game SetTraitKnown + trait XP + SQ_PlanetTraitDiscovered event) stragglersUnresolved=" + failedCount + " notAttempted=" + notAttempted)
     _LogStatsDelta("CompleteBarrenPlanets " + asCategories, statsBefore)
-    If missionTargets.Length > 0 && abShowResult
-        Debug.Notification("Skipped " + missionTargets.Length + " survey mission target(s). Finish those on the planet.")
+    int missionsFinished = _FinishSurveyMissions("CompleteBarrenPlanets")   ; a mission whose target this run completed from afar
+    If missionsFinished > 0
+        CompletePlanetSurveyNative.DebugLog("CompleteBarrenPlanets: " + missionsFinished + " survey mission(s) finished")
     EndIf
 
     ; NO galaxy-wide green pass here. Greening a world's flora/fauna requires the per-(planet,species)
@@ -946,12 +1063,11 @@ int Function _CompleteLifePlanetsCore(string asCategories, bool abShowResult, in
         Return 0
     EndIf
 
-    ; H2: survey-mission protection (see _AcceptedSurveyMissionTargets / _RefuseRemoteAtMissionTarget).
-    Planet[] missionTargets = _AcceptedSurveyMissionTargets()
-    If _RefuseRemoteAtMissionTarget(missionTargets, "CompleteLifePlanets")
+    ; Survey mission at the ship's planet: finish it first when it is a living world; a barren one is
+    ; outside this command, so the run stops there (see _ShipMissionBlocksRun).
+    If _ShipMissionBlocksRun(asCategories, "CompleteLifePlanets", 2, aiGeneration, abShowResult)
         Return 0
     EndIf
-    int missionSkipped = 0
     int traitsMarked = 0
     int[] statsBefore = _StatsSnapshot()   ; Statistics evidence for the log (see _LogStatsDelta)
 
@@ -964,10 +1080,7 @@ int Function _CompleteLifePlanetsCore(string asCategories, bool abShowResult, in
     While i < n
         int pid = CompletePlanetSurveyNative.GetLifePlanetFormIdAt(i)
         Planet p = Game.GetForm(pid) as Planet
-        If p != None && missionTargets.Find(p) >= 0
-            missionSkipped += 1
-            CompletePlanetSurveyNative.DebugLog("CompleteLifePlanets: SKIPPED " + p + " — target of an accepted survey mission; complete it on the planet (Complete Planet there) so the mission finishes")
-        ElseIf p != None
+        If p != None
             Bool wasComplete = p.GetSurveyPercent() >= 1.0   ; already fully surveyed BEFORE this run?
             Form pf = p as Form
             ; Resources + species need the knowledge entry to exist (ResolvePlanetSubobj is a pure
@@ -1023,7 +1136,7 @@ int Function _CompleteLifePlanetsCore(string asCategories, bool abShowResult, in
         While i < n
             int fpid = CompletePlanetSurveyNative.GetLifePlanetFormIdAt(i)
             Planet fp = Game.GetForm(fpid) as Planet
-            If fp != None && fp.GetSurveyPercent() < 1.0 && missionTargets.Find(fp) < 0
+            If fp != None && fp.GetSurveyPercent() < 1.0
                 Form fpf = fp as Form
                 If doResources
                     CompletePlanetSurveyNative.MarkResourcesForPlanet(fpf, 100)
@@ -1042,10 +1155,11 @@ int Function _CompleteLifePlanetsCore(string asCategories, bool abShowResult, in
     ; Every life world's traits are marked KNOWN (data) in the loop above; the in-world "0/N SCANNED"
     ; pillars resolve on arrival/re-entry via the game's own CheckForScanTargetUpdate (the trait is known).
     float secs = Utility.GetCurrentRealTime() - t0
-    CompletePlanetSurveyNative.DebugLog("CompleteLifePlanets[" + asCategories + "]: " + worlds + " life worlds, " + greened + " greened, " + traitsMarked + " traits discovered (each: game SetTraitKnown + trait XP + SQ_PlanetTraitDiscovered event), " + missionSkipped + " survey-mission targets skipped, in " + secs + "s")
+    CompletePlanetSurveyNative.DebugLog("CompleteLifePlanets[" + asCategories + "]: " + worlds + " life worlds, " + greened + " greened, " + traitsMarked + " traits discovered (each: game SetTraitKnown + trait XP + SQ_PlanetTraitDiscovered event), in " + secs + "s")
     _LogStatsDelta("CompleteLifePlanets " + asCategories, statsBefore)
-    If missionSkipped > 0 && abShowResult
-        Debug.Notification("Skipped " + missionSkipped + " survey mission target(s). Finish those on the planet.")
+    int missionsFinished = _FinishSurveyMissions("CompleteLifePlanets")   ; a mission whose target this run completed from afar
+    If missionsFinished > 0
+        CompletePlanetSurveyNative.DebugLog("CompleteLifePlanets: " + missionsFinished + " survey mission(s) finished")
     EndIf
     _ReconcilePlanetsScanned()   ; keep Planets Scanned >= Planets Fully Surveyed after the life sweep + finalize
     If abShowResult
@@ -1087,9 +1201,9 @@ Function CompleteAllPlanets(string asCategories) global
         CompletePlanetSurveyNative.EndRun(gen, "CompleteAllPlanets")
         Return
     EndIf
-    ; H2: one refusal (not one per sweep) when the ship sits at a survey-mission target.
-    Planet[] missionTargets = _AcceptedSurveyMissionTargets()
-    If _RefuseRemoteAtMissionTarget(missionTargets, "CompleteAllPlanets")
+    ; Survey mission at the ship's planet: finish it ONCE here, before either sweep (the whole galaxy
+    ; is in scope, so the planet always is). The sweeps' own checks then find nothing to do.
+    If _ShipMissionBlocksRun(asCategories, "CompleteAllPlanets", 0, gen)
         CompletePlanetSurveyNative.EndRun(gen, "CompleteAllPlanets")
         Return
     EndIf
@@ -1118,9 +1232,6 @@ Function CompleteAllPlanets(string asCategories) global
     EndIf
     If notAttempted > 0
         failNote += " Warning: stopped early; " + notAttempted + " worlds not tried — run again."
-    EndIf
-    If missionTargets.Length > 0
-        failNote += " Skipped " + missionTargets.Length + " survey mission target(s) — finish those on the planet."
     EndIf
     ; barren/life are NEWLY-completed counts (0 when everything was already done): barren = the
     ; resources sweep's this-run completions, or — traits-only — the worlds the trait pass carried to
@@ -1225,24 +1336,6 @@ Function _GalaxyMapScanComplete() global
     EndIf
     CompletePlanetSurveyNative.IsGalaxyDataUsable()   ; first-use file read off the main thread (see _CompletePlanetCore)
 
-    ; H2: a star-map scan of a body the ship is NOT at is a remote completion. Leave an accepted
-    ; survey mission's target alone, and do nothing while the ship itself sits at a mission target
-    ; (the scanned planet would lose its slate). Scanning the body you are at is the vanilla-shaped
-    ; case and proceeds.
-    Planet shipPlanet = Game.GetPlayer().GetCurrentPlanet()
-    If p != shipPlanet
-        Planet[] missionTargets = _AcceptedSurveyMissionTargets()
-        If missionTargets.Find(p) >= 0
-            CompletePlanetSurveyNative.DebugLog("_GalaxyMapScanComplete: SKIPPED " + p + " — target of an accepted survey mission and the ship is not there; complete it on the planet so the mission finishes")
-            Debug.Notification("Survey mission target: complete it at the planet, not from here.")
-            Return
-        EndIf
-        If _RefuseRemoteAtMissionTarget(missionTargets, "AutoComplete (Orbital Scanner)", false)
-            Debug.Notification("Auto-complete skipped: your ship is at a survey mission target.")
-            Return
-        EndIf
-    EndIf
-
     ; Issue #13 re-entrancy gate: this auto-complete dispatch touches the same _CompletePlanetForm
     ; machinery a manual command uses, so it must not fire while a chunked galaxy sweep is mid-run.
     ; On rejection the scan is SKIPPED, not deferred — the pending flag was already consumed by the
@@ -1260,7 +1353,18 @@ Function _GalaxyMapScanComplete() global
     ; first — UNLESS it's the planet we're physically on (then skip discover to avoid evicting fresh
     ; markers, exactly as CompletePlanet does).
     Bool onIt = (Game.GetPlayer().GetCurrentPlanet() == p)
+    ; Survey missions. Scanning ANOTHER body while the ship sits at an unfinished survey-mission
+    ; planet: skip this one scan (the scanned planet would lose its Survey Data slate, and completing
+    ; the planet you are at because you scanned a different one would be a surprise — scope -1).
+    ; Scanning the mission planet itself, from there or from anywhere else, completes it and the
+    ; mission is finished below.
+    If !onIt && _ShipMissionBlocksRun("all", "AutoComplete (Orbital Scanner)", -1, gen, false)
+        Debug.Notification("Auto-complete skipped: finish the survey mission at this planet first.")
+        CompletePlanetSurveyNative.EndRun(gen, "AutoComplete (Orbital Scanner)")
+        Return
+    EndIf
     float surveyAfter = _CompletePlanetForm(p, "all", !onIt)
+    _FinishSurveyMissions("AutoComplete (Orbital Scanner)")
     CompletePlanetSurveyNative.EndRun(gen, "AutoComplete (Orbital Scanner)")
     ; Repaint the star-map info panel in place (the panel cached its data when the scan first painted,
     ; BEFORE this completion, so without this it only updates on a manual deselect/reselect). The

@@ -68,8 +68,10 @@ Function NoteHandScannerToggleOff() global native
 bool Function IsGalaxyDataUsable() global native
 
 ; Planets the barren enumeration (the resources sweep AND the barren trait pass) must leave out this
-; run — the target planets of accepted mission-board survey missions (review H2). Clear, then add,
-; at the start of every barren run; the list is native-side because the barren sweep runs in C++.
+; run. Native-side because the barren sweep runs in C++. NOTHING is excluded any more: survey-mission
+; targets are completed like any other world and their missions finished by the script (see
+; _FinishSurveyMissions in CompletePlanetSurveyQuest.psc). Every barren run still CLEARS the list;
+; ExcludePlanet is kept bound but has no caller.
 Function ClearExcludedPlanets() global native
 Function ExcludePlanet(Form akPlanet) global native
 
