@@ -157,8 +157,11 @@ EndFunction
 ;          counts the ship as "at a mission target", and only then touch the other planets — so they
 ;          keep their slates. It stops (and says why) only when it cannot finish that planet: the
 ;          planet is outside the command's scope, or the requested categories do not reach 100%.
-; Known difference from a hand-played mission: a target completed with the ship ELSEWHERE also gets
-; its Survey Data slate (the ship is not at a target, so the game does not withhold it).
+; Slates: a target completed with the ship ELSEWHERE also gets its Survey Data slate (the ship is not
+; at a target, so the game does not withhold it). Seen in game with the ship AT the target too
+; (Kapteyn I, 2026-12-06): the game's slate check can run after the mission has already stopped.
+; "The ship" is the one the game's scripts test — SQ_Parent's PlayerShip alias, the ship being flown,
+; which is not always the home ship (SQ_PlayerShipScript: "usually ... but not always"). See _MissionShip.
 ; Fail-open: MB_Parent not resolving (logged by _MBParent) means no mission handling, never a block.
 bool Function _IsOpenSurveyMission(MissionSurveyQuestScript akMission) global
     Return akMission != None && akMission.IsRunning() && akMission.PlayerAcceptedQuest && !akMission.PlayerCompletedQuest && !akMission.PlayerFailedQuest
@@ -176,6 +179,20 @@ Planet Function _SurveyMissionTarget(MissionSurveyQuestScript akMission) global
     Return targetLoc.GetCurrentPlanet()
 EndFunction
 
+; The ship the game's survey scripts test (SQ_Parent.PlayerShip — the ship currently flown, e.g. a
+; captured one); the home ship only when that alias is empty or SQ_Parent did not resolve.
+SpaceshipReference Function _MissionShip() global
+    SpaceshipReference ship = None
+    SQ_ParentScript sq = _SQParent()
+    If sq != None && sq.PlayerShip != None
+        ship = sq.PlayerShip.GetShipRef()
+    EndIf
+    If ship == None
+        ship = Game.GetPlayerHomeSpaceShip()
+    EndIf
+    Return ship
+EndFunction
+
 ; The accepted, still-open survey mission whose target is the planet the ship (or the player) is at.
 MissionSurveyQuestScript Function _SurveyMissionAtShip(MissionParentScript akParent) global
     MissionSurveyQuestScript[] qs = akParent.surveyQuests
@@ -183,7 +200,7 @@ MissionSurveyQuestScript Function _SurveyMissionAtShip(MissionParentScript akPar
         Return None
     EndIf
     Planet shipPlanet = None
-    SpaceshipReference ship = Game.GetPlayerHomeSpaceShip()
+    SpaceshipReference ship = _MissionShip()
     If ship != None
         shipPlanet = ship.GetCurrentPlanet()
     EndIf
@@ -264,7 +281,7 @@ bool Function _ShipMissionBlocksRun(string asCategories, string asCommand, int a
     If mp == None
         Return False
     EndIf
-    SpaceshipReference ship = Game.GetPlayerHomeSpaceShip()
+    SpaceshipReference ship = _MissionShip()
     MissionSurveyQuestScript q = _SurveyMissionAtShip(mp)
     If q == None && (ship == None || !mp.IsPlanetSurveyTarget(ship))
         Return False   ; the normal case: no survey mission where the ship is

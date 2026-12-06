@@ -95,8 +95,7 @@ refusal on unreadable plugin data, Instant Scan on a creature, and the old-save 
   the mission impossible to finish. Now every command ends by calling the game's own
   `MissionComplete()` on any accepted survey mission whose planet is fully surveyed, so the mission
   pays out wherever your ship is. This also finishes a mission an older version left stuck: run any
-  completion command once. A planet completed with your ship elsewhere also gives its Survey Data
-  slate, which a hand-played mission does not.
+  completion command once. The planet's Survey Data slate can arrive as well as the mission reward.
 - **Other planets keep their Survey Data when you are at a mission planet** — the game withholds
   the slate and survey XP from every planet that completes while your ship is at an unfinished
   survey-mission planet. `CompleteSystem`, `CompleteBarrenPlanets`, `CompleteLifePlanets` and
