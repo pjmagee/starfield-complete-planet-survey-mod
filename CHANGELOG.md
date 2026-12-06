@@ -39,6 +39,10 @@ verified.
 
 ## [Unreleased]
 
+*No unreleased changes.*
+
+## [1.7.0] — 2026-12-06
+
 Bug-fix release plus one new Settings toggle. Same target as v1.6.0 — **Starfield 1.16.244.0 /
 SFSE 0.2.21** (the plugin still declares 1.16.236.0 / 1.16.242.0 / 1.16.244.0; `CompatibleVersions`
 is unchanged). **DLL + Papyrus + ESM** update: the ESM gains ONE new record (the Instant Scan toggle,
@@ -59,7 +63,8 @@ Instant Scan in its final form on a plant (toggle leaves the survey unchanged; o
 are verified, as are a trait mission finishing from `CompleteSystem "traits"`, a survey mission
 finishing from `CompletePlanet` at its planet, and a "scan a creature" quest (Creature Analysis)
 completing its scan objective from `CompletePlanet "fauna"` with no hand scan. A survey mission also
-finished from an Orbital Scanner scan of its planet with the ship in another system. **Not yet
+finished from an Orbital Scanner scan of its planet with the ship in another system, and from
+`CompleteSystem "all"` run at a different planet of the mission's system. **Not yet
 verified in-game:** a system / galaxy command run while the ship is at an unfinished mission planet
 (the mission-planet-first ordering), the refusal on unreadable plugin data, Instant Scan on a
 creature, and the old-save repair.
@@ -613,7 +618,8 @@ v1.0.6.
 - `cgf "CompletePlanetSurveyQuest.CompleteSurvey"` console entry point.
 - CI builds and ships the DLL + ESM as the release artifact.
 
-[Unreleased]: https://github.com/pjmagee/starfield-complete-planet-survey-mod/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/pjmagee/starfield-complete-planet-survey-mod/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/pjmagee/starfield-complete-planet-survey-mod/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/pjmagee/starfield-complete-planet-survey-mod/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/pjmagee/starfield-complete-planet-survey-mod/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/pjmagee/starfield-complete-planet-survey-mod/compare/v1.3.0...v1.4.0
