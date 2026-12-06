@@ -64,11 +64,14 @@ in-game as a set.
   few seconds while its toggle is off; a hand scan inside an interior no longer shows a "leave your
   ship" style message.
 
-- **Instant Scan results are permanent** — a species scanned once with Instant Scan on is stored by
-  the game with a scan count of 1, so it (and its planet's survey) stopped counting when Instant Scan
-  was turned off. The mod now tops up those counts after every load, loading screen and Settings
-  close, silently (no XP / event / Statistics). This also repairs saves from versions where Instant
-  Scan was always on.
+- **Instant Scan results are permanent** — Instant Scan now means "scan once, stored as the number
+  of scans the game normally requires". Before, a species scanned once with Instant Scan on was
+  stored by the game with a scan count of 1, so it (and its planet's survey) stopped counting when
+  Instant Scan was turned off. The mod now stores the full normal count (8) the moment the scan
+  completes, silently (no extra XP / event / Statistics), and re-checks every discovered planet
+  after each load, loading screen and Settings close — which also repairs saves from versions where
+  Instant Scan was always on. The plugin files' galaxy data is now read on a background thread at
+  startup (it used to be read on first command) so this works before any command has run.
 
 ### Changed
 

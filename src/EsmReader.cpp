@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -1343,6 +1344,7 @@ namespace Esm
         ParseHealth             g_health;         // written once inside call_once, read-only after
         std::vector<SourceFile> g_failedSources;  // same lifetime rule as g_health
         std::once_flag          g_once;
+        std::atomic<bool>       g_parsed {false};  // set when the one-shot parse has finished (either way)
 
         // Parse once. Never let a failure escape: a throw out of call_once leaves the once_flag UNSET
         // (so every later call retries the failing parse) and would propagate across the Papyrus
@@ -1370,6 +1372,7 @@ namespace Esm
                                  g_health.completed, g_health.baseFailed, g_health.sourcesParsed,
                                  g_health.sourcesTotal, g_health.planets,
                                  g_health.Usable() ? "" : " — galaxy data UNUSABLE for barren classification");
+                g_parsed.store(true, std::memory_order_release);
             });
         }
     }
@@ -1385,6 +1388,8 @@ namespace Esm
         EnsureParsed();
         return g_map;
     }
+
+    bool IsParsed() noexcept { return g_parsed.load(std::memory_order_acquire); }
 
     ParseHealth GetParseHealth()
     {

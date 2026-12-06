@@ -483,6 +483,22 @@ namespace Engine
         return 1;
     }
 
+    // INSTANT SCAN top-up: a slot the game completed under a LOWERED requirement (count below the
+    // normal requirement, percent already 100) gets its count raised to EXACTLY the normal requirement
+    // — one scan stored as the X scans the game normally needs, the same bytes a player who scanned it
+    // X times would have. Uses the engine's own count writer (it adds); the percent byte is already
+    // 100. Silent: no event, no XP, no Statistics (the game sent those when the scan completed it).
+    bool TopUpSpeciesSlot(std::uint8_t* subobj, std::uint32_t key, const SpeciesSlotState& st)
+    {
+        if (!subobj || !key || !st.NeedsTopUp())
+            return false;
+        const std::uint8_t need = StrictScanCount();
+        if (st.count >= need)
+            return false;
+        SetScanFlag(subobj, key, static_cast<std::uint8_t>(need - st.count), 0);
+        return true;
+    }
+
     // Inverse of Esm::GetPlanetSpecies() (planetId -> [speciesFid]): speciesFid -> [planetId].
     // Built once and cached. The atomic galaxy green spawns ONE live instance per unique species,
     // then greens it on every planet that hosts it — this map is that "every planet" list.
@@ -983,17 +999,22 @@ namespace Engine
                 ++already;
                 continue;
             }
+            if (before.NeedsTopUp())
+            {
+                if (TopUpSpeciesSlot(subobj, key, before))
+                {
+                    ++marked;
+                    ++toppedUp;
+                    spdlog::debug("MarkEsmSpeciesForPlanet: species 0x{:08X} key 0x{:08X} count {} pct {} -> count "
+                                  "topped up to {} (was complete only under a lowered scan requirement; no "
+                                  "event, no XP)",
+                                  speciesFormId, key, before.count, before.percent, StrictScanCount());
+                }
+                continue;
+            }
             if (MarkSpeciesScannedForPlanet(planetId, key, kDefaultScanDelta, subobj) == 1)
             {
                 ++marked;
-                if (before.NeedsTopUp())
-                {
-                    ++toppedUp;
-                    spdlog::debug("MarkEsmSpeciesForPlanet: species 0x{:08X} key 0x{:08X} count {} pct {} -> count "
-                                  "topped up (was complete only under a lowered scan requirement; no event, no XP)",
-                                  speciesFormId, key, before.count, before.percent);
-                    continue;
-                }
                 auto* const f = RE::TESForm::LookupByID(speciesFormId);
                 if (!f)
                     continue;
@@ -2233,7 +2254,7 @@ namespace Engine
     // 1/1 only while the toggle is on, restoring the captured values when it is off.
     inline std::int32_t g_vanillaAnimalScanCount {-1};  // -1 = not captured (setting missing)
     inline std::int32_t g_vanillaPlantScanCount {-1};
-    inline bool         g_instantScanApplied {false};
+    inline std::atomic<bool> g_instantScanApplied {false};  // written by the SetInstantScan native, read by the scan hook
 
     void CaptureVanillaScanCounts()
     {
@@ -2251,10 +2272,46 @@ namespace Engine
                      g_vanillaAnimalScanCount, g_vanillaPlantScanCount);
     }
 
+    // One planet's part of the top-up: every authored species slot (canonical key, and the raw form
+    // id key where it differs) that NeedsTopUp gets the full count. Returns the slots topped up.
+    int TopUpPlanetSpeciesSlots(std::uint8_t* subobj, std::uint32_t planetId, const std::vector<std::uint32_t>& list)
+    {
+        int here = 0;
+        for (const auto sf : list)
+        {
+            std::uint32_t key = CanonicalFormId(RE::TESForm::LookupByID(sf));
+            if (key == 0)
+                key = sf;
+            const std::uint32_t keys[2] = {key, sf};
+            const int           nKeys   = (sf != key) ? 2 : 1;
+            for (int k = 0; k < nKeys; ++k)
+            {
+                const auto st = ReadSpeciesSlotState(subobj, keys[k]);
+                if (!st.NeedsTopUp())
+                    continue;
+                if (TopUpSpeciesSlot(subobj, keys[k], st))
+                {
+                    ++here;
+                    spdlog::debug("InstantScan: planet 0x{:08X} species 0x{:08X} key 0x{:08X} scan count {} -> {}",
+                                  planetId, sf, keys[k], st.count, StrictScanCount());
+                }
+            }
+        }
+        return here;
+    }
+
+    bool CompletionRunActive()
+    {
+        std::lock_guard lock(g_runGateMtx);
+        return g_runActive;
+    }
+
     // Make Instant Scan results permanent. Walks every life planet the player has a knowledge entry
     // for and tops up the scan count of any species the game reported fully scanned under a LOWERED
-    // requirement (count below StrictScanCount, percent at 100 — a single scan with Instant Scan on,
-    // or any scan made with a pre-toggle version of this mod, where Instant Scan was always on).
+    // requirement (count below StrictScanCount, percent at 100) up to the normal requirement. The scan
+    // hook does this the moment a scan completes (StoreFullCountAfterInstantScan); THIS pass is the
+    // safety net for saves made before that existed (any scan made while Instant Scan was on, or with
+    // a pre-toggle version of this mod, where Instant Scan was always on).
     // Without this those species, and their planet's survey, drop below 100% the moment Instant Scan
     // is off. SILENT by design: the game already sent the scan event, XP and Statistics when the
     // player scanned them, and no survey check runs (the planet is being restored, not completed —
@@ -2264,11 +2321,8 @@ namespace Engine
     // Bounded by the authored species lists; per-planet fault isolation.
     int TopUpInstantScannedSpecies()
     {
-        {
-            std::lock_guard lock(g_runGateMtx);
-            if (g_runActive)
-                return 0;
-        }
+        if (CompletionRunActive())
+            return 0;
         if (!Esm::GetParseHealth().Usable())
             return 0;
         const auto db = GetKnowledgeDB();
@@ -2282,34 +2336,13 @@ namespace Engine
                 std::uint8_t* const subobj = ResolvePlanetSubobj(db, planetId);
                 if (!subobj)
                     continue;  // never discovered -> nothing scanned there
-                int here = 0;
-                for (const auto sf : list)
-                {
-                    std::uint32_t key = CanonicalFormId(RE::TESForm::LookupByID(sf));
-                    if (key == 0)
-                        key = sf;
-                    const std::uint32_t keys[2] = {key, sf};
-                    const int           nKeys   = (sf != key) ? 2 : 1;
-                    for (int k = 0; k < nKeys; ++k)
-                    {
-                        const auto st = ReadSpeciesSlotState(subobj, keys[k]);
-                        if (!st.NeedsTopUp())
-                            continue;
-                        if (MarkSpeciesScannedForPlanet(planetId, keys[k], kDefaultScanDelta, subobj) == 1)
-                        {
-                            ++here;
-                            spdlog::debug("InstantScanRepair: planet 0x{:08X} species 0x{:08X} key 0x{:08X} count {} "
-                                          "-> topped up",
-                                          planetId, sf, keys[k], st.count);
-                        }
-                    }
-                }
+                const int here = TopUpPlanetSpeciesSlots(subobj, planetId, list);
                 if (here > 0)
                 {
                     ++planets;
                     species += here;
                     spdlog::info("InstantScanRepair: planet 0x{:08X} — {} species slot(s) had a scan count below the "
-                                 "normal requirement ({}) -> topped up",
+                                 "normal requirement -> raised to {}",
                                  planetId, here, StrictScanCount());
                 }
             }
@@ -2326,6 +2359,48 @@ namespace Engine
         if (faulted > 0)
             spdlog::warn("InstantScanRepair: {} planet(s) faulted and were skipped", faulted);
         return species;
+    }
+
+    // INSTANT SCAN, the behaviour (owner's definition, 2026-12-06): "scan this once, but make it count
+    // the number of times required". While the toggle is on the required count is 1, so the GAME
+    // completes the species on the first scan and runs all of its own effects (scanner UI, outline,
+    // XP, scan event, Statistics). This runs straight after, from the hand-scan hook, and stores the
+    // FULL count for whatever that scan just completed on this planet — so the save holds a normal,
+    // fully scanned species that stays complete with Instant Scan off or the mod removed. Called on
+    // the game's own scan thread, after ID_52157 has left its database scope and run its survey
+    // check. Cheap (one planet's authored species), fault-isolated, skipped during a completion run.
+    void StoreFullCountAfterInstantScan(std::uint32_t planetId)
+    {
+        if (!planetId || !g_instantScanApplied.load(std::memory_order_acquire))
+            return;
+        try
+        {
+            // Never start (or wait for) the plugin-data read from the scan path: it is read in the
+            // background at load (WarmUpEsmData). In the unlikely case it is not ready yet, the pass
+            // at the next load / loading screen / menu close picks this species up.
+            if (!Esm::IsParsed() || CompletionRunActive() || !Esm::GetParseHealth().Usable())
+                return;
+            const auto& m  = Esm::GetPlanetSpecies();
+            const auto  it = m.find(planetId);
+            if (it == m.end())
+                return;
+            const auto db = GetKnowledgeDB();
+            if (!db)
+                return;
+            std::uint8_t* const subobj = ResolvePlanetSubobj(db, planetId);
+            if (!subobj)
+                return;
+            const int here = TopUpPlanetSpeciesSlots(subobj, planetId, it->second);
+            if (here > 0)
+                spdlog::info("InstantScan: planet 0x{:08X} — {} species slot(s) completed by a single scan, scan "
+                             "count stored as {} (the normal requirement) so they stay fully scanned with "
+                             "Instant Scan off",
+                             planetId, here, StrictScanCount());
+        }
+        catch (...)
+        {
+            spdlog::warn("InstantScan: storing the full count faulted for planet 0x{:08X}", planetId);
+        }
     }
 
     // Apply (on) or restore (off) the scan-count GMSTs. Idempotent: logs and writes only on a change.
@@ -3626,6 +3701,11 @@ namespace Hook
             func(ctx);  // call original SurveyCheckNotify (ID_97853)
             if (!Engine::g_offsetsValid.load(std::memory_order_acquire))
                 return;  // feature disabled (bad offsets) — pass through, queue nothing
+            // Instant Scan: the scan that just ran may have completed a species under the lowered
+            // requirement -> store the full count for it now (ctx+0 = planet id). Independent of the
+            // Hand Scanner toggle below.
+            if (ctx)
+                Engine::StoreFullCountAfterInstantScan(*reinterpret_cast<const std::uint32_t*>(ctx));
             // Toggle recently read as off -> skip the per-scan-tick Papyrus dispatch (review L3).
             const auto offUntil = Engine::g_handToggleOffUntilMs.load(std::memory_order_acquire);
             if (offUntil != 0 && Engine::SteadyNowMs() < offUntil)
@@ -4166,6 +4246,39 @@ namespace
         }
     }
 
+    // Read the plugin files' galaxy data (the one-shot Esm parse) on a background thread as soon as
+    // the load order is known. Pure file I/O + our own tables — no engine access — so it is safe off
+    // the game's threads, and it does not hold up the game's load. Reason: the Instant Scan top-up
+    // runs from the scan hook and from the toggle sync after a save load, both on game threads and
+    // both BEFORE any console command has had a chance to trigger the parse. Anything that asks for
+    // the data while this is still running simply waits for it (std::call_once), as before.
+    void WarmUpEsmData()
+    {
+        try
+        {
+            std::thread([] {
+                try
+                {
+                    const auto t0     = std::chrono::steady_clock::now();
+                    const auto health = Esm::GetParseHealth();
+                    const auto ms     = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                            std::chrono::steady_clock::now() - t0).count();
+                    spdlog::info("EsmWarmup: plugin galaxy data read in the background in {} ms ({} life planets, "
+                                 "{}/{} files, usable={})",
+                                 ms, health.planets, health.sourcesParsed, health.sourcesTotal, health.Usable());
+                }
+                catch (...)
+                {
+                    spdlog::warn("EsmWarmup: background read faulted; the data is read on first use instead");
+                }
+            }).detach();
+        }
+        catch (const std::exception& e)
+        {
+            spdlog::warn("EsmWarmup: could not start the background read ({}); the data is read on first use", e.what());
+        }
+    }
+
     void MessageCallback(SFSE::MessagingInterface::Message* a_msg) noexcept
     {
         if (a_msg->type == SFSE::MessagingInterface::kPostDataLoad)
@@ -4202,6 +4315,7 @@ namespace
             Hook::InstallScanSweepPoller();
             Hook::InstallSessionReRegisterPoller();  // re-bind natives after main-menu -> load (formless scripts)
             Engine::CaptureVanillaScanCounts();  // Instant Scan is opt-in: applied by _SyncInstantScan per toggle
+            WarmUpEsmData();                     // background: the Instant Scan top-up needs the species lists
             spdlog::info("CompletePlanetSurvey initialized");
         }
     }

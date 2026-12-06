@@ -75,6 +75,10 @@ namespace Esm
     // Triggers the parse if it has not run yet. Returned by value (small).
     ParseHealth GetParseHealth();
 
+    // True once the one-shot parse has finished. NEVER triggers or waits for it — for callers on a
+    // game thread that must not stall (the scan hook).
+    bool IsParsed() noexcept;
+
     // True if `runtimeFormId` lies in the runtime FormID space of a source file that could not be
     // opened / parsed (full: II......, medium: FD II ...., small: FE III...). Such a form's authored
     // data is unknown to this reader.
