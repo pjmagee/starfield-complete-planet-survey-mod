@@ -58,9 +58,11 @@ species, the toggles, Hand Scanner auto-complete, the outpost unlock, one full g
 Instant Scan in its final form on a plant (toggle leaves the survey unchanged; one scan completes)
 are verified, as are a trait mission finishing from `CompleteSystem "traits"`, a survey mission
 finishing from `CompletePlanet` at its planet, and a "scan a creature" quest (Creature Analysis)
-completing its scan objective from `CompletePlanet "fauna"` with no hand scan. **Not yet verified
-in-game:** survey missions finished by the system / galaxy commands and the Orbital Scanner, the
-refusal on unreadable plugin data, Instant Scan on a creature, and the old-save repair.
+completing its scan objective from `CompletePlanet "fauna"` with no hand scan. A survey mission also
+finished from an Orbital Scanner scan of its planet with the ship in another system. **Not yet
+verified in-game:** a system / galaxy command run while the ship is at an unfinished mission planet
+(the mission-planet-first ordering), the refusal on unreadable plugin data, Instant Scan on a
+creature, and the old-save repair.
 
 ### Added
 
