@@ -62,7 +62,9 @@ The mod writes survey data directly, and the game hangs some quest logic on what
 |---|---|---|
 | Hand Scanner | `0x80C` | The first on-surface hand scan completes the whole world you're on. |
 | Orbital Scanner | `0x80D` | A star-map scan completes that body; the info panel repaints in place. |
-| Instant Scan | `0x80E` | One hand scan completes a plant or creature (`iHandScanner{Animal,Plants}CountBase` = 1). Off restores the values loaded at startup, i.e. vanilla scanning. Re-read after every game load, whenever a loading screen closes, and whenever the Pause/Settings menu closes. Independent of the other two. |
+| Instant Scan | `0x80E` | One hand scan completes a plant or creature (`iHandScanner{Animal,Plants}CountBase` = 1). Off restores the values loaded at startup, i.e. vanilla scanning. Re-read after every game load, whenever a loading screen closes, and whenever the Pause/Settings menu closes. Independent of the other two. Scans made with it on are made permanent at those same moments (see below). |
+
+**Instant Scan and the game's scan count.** The game does not store "fully scanned" for a species. It stores how many times you scanned it and compares that with the number it currently requires (8 in the base game, fewer with perks, 1 with Instant Scan on). A species scanned once with Instant Scan on would therefore stop counting, and its planet would drop below 100%, as soon as Instant Scan was turned off. To prevent that, the mod tops up the stored count of any such species after every game load, loading screen and Pause/Settings close, and whenever a completion touches it. The top-up is silent: no XP, no scan event and no Statistics change, because the game already gave those when you scanned. Saves from older versions of the mod, where Instant Scan was always on, are repaired the same way on first load.
 
 ## Natives backing this
 

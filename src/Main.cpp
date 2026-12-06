@@ -220,6 +220,19 @@ namespace Engine
     constexpr std::uintptr_t kDbLookupNotFound = PK::kLookupNotFound;
     constexpr std::uint32_t  kInvalidFormId       = 0xFFFFFFFFu;
     constexpr std::uint8_t   kDefaultScanDelta    = 100;
+    // The highest hand-scan count the game can require for one species: the larger of the two
+    // iHandScanner{Animal,Plants}CountBase values captured at load (vanilla 8/8; perks only LOWER the
+    // requirement). The game does not store "fully scanned": it compares the stored count with the
+    // CURRENT requirement every time it looks, so a species scanned once while Instant Scan had the
+    // requirement at 1 (count 1, percent 100) stops counting the moment Instant Scan is turned off.
+    // A count at or above this value is complete under any setting. Found in-game 2026-12-06 (Akila
+    // dropped 59/59 -> 56/59 with Instant Scan off and came back with it on).
+    inline std::atomic<std::int32_t> g_strictScanCount {8};
+    inline std::uint8_t StrictScanCount() noexcept
+    {
+        return static_cast<std::uint8_t>(std::clamp(g_strictScanCount.load(std::memory_order_relaxed), 1,
+                                                    static_cast<std::int32_t>(kDefaultScanDelta)));
+    }
     constexpr std::uint8_t   kScanPercentComplete = 100;
     constexpr std::uint8_t   kMaxScanDelta        = 255;
 
@@ -405,7 +418,14 @@ namespace Engine
         std::uint8_t percent {0};
 
         [[nodiscard]] bool Untouched() const noexcept { return count == 0; }
+        // The game has reported this species fully scanned at some point (percent byte at 100).
         [[nodiscard]] bool Complete() const noexcept { return count != 0 && percent >= kScanPercentComplete; }
+        // Complete AND the count satisfies the strictest requirement, so it stays complete whatever
+        // Instant Scan is set to. Only a DURABLE slot is left untouched by the completion.
+        [[nodiscard]] bool Durable() const noexcept { return Complete() && count >= StrictScanCount(); }
+        // Reported complete, but only under a lowered requirement (scanned while Instant Scan was on):
+        // the count is topped up SILENTLY — the game already sent its event / XP / Statistics for it.
+        [[nodiscard]] bool NeedsTopUp() const noexcept { return Complete() && !Durable(); }
     };
 
     // Pure read; a null subobj / missing slot reads as the default (never scanned) state.
@@ -453,8 +473,8 @@ namespace Engine
         if (!subobj)
             return 0;
 
-        if (ReadSpeciesSlotState(subobj, speciesFormId).Complete())
-            return 1;  // already fully scanned — no repeat write (L1)
+        if (ReadSpeciesSlotState(subobj, speciesFormId).Durable())
+            return 1;  // already fully scanned under any requirement — no repeat write (L1)
 
         // Set BOTH bytes the engine's real scan sets: the scan count (+0x21) and the percent byte
         // (+0x20, the per-species %).
@@ -793,7 +813,7 @@ namespace Engine
     // percent at 100). A partly scanned species (one or two hand scans) is NOT fully scanned.
     bool IsSpeciesFullyScanned(void* subobj, std::uint32_t key)
     {
-        return ReadSpeciesSlotState(subobj, key).Complete();
+        return ReadSpeciesSlotState(subobj, key).Durable();
     }
 
     // True if this planet is ALREADY fully marked complete BY US: its attribute "known" bits are all
@@ -935,7 +955,7 @@ namespace Engine
         }();
         const std::uint32_t organicKw = FloraTypeOrganicKeywordId();
 
-        int marked = 0, floraNew = 0, faunaNew = 0, partial = 0, already = 0, xpCount = 0;
+        int marked = 0, floraNew = 0, faunaNew = 0, partial = 0, already = 0, toppedUp = 0, xpCount = 0;
         int floraFallback = 0, faunaFallback = 0, uniqueFallback = 0;
         for (const auto speciesFormId : it->second)
         {
@@ -953,8 +973,11 @@ namespace Engine
             //   never scanned         -> write + event(newly=1) + XP;
             //   partly scanned by hand-> write + event(newly=0) + XP (vanilla awards the XP when the
             //                            count crosses the required count, whatever it was before).
+            //   complete, low count   -> scanned while Instant Scan lowered the requirement: top the
+            //                            count up so it stays complete with Instant Scan off. The game
+            //                            already sent the event / XP / Statistics for it -> silent.
             const auto before = ReadSpeciesSlotState(subobj, key);
-            if (before.Complete())
+            if (before.Durable())
             {
                 ++marked;   // still "a species in the complete state" for the caller's count
                 ++already;
@@ -963,6 +986,14 @@ namespace Engine
             if (MarkSpeciesScannedForPlanet(planetId, key, kDefaultScanDelta, subobj) == 1)
             {
                 ++marked;
+                if (before.NeedsTopUp())
+                {
+                    ++toppedUp;
+                    spdlog::debug("MarkEsmSpeciesForPlanet: species 0x{:08X} key 0x{:08X} count {} pct {} -> count "
+                                  "topped up (was complete only under a lowered scan requirement; no event, no XP)",
+                                  speciesFormId, key, before.count, before.percent);
+                    continue;
+                }
                 auto* const f = RE::TESForm::LookupByID(speciesFormId);
                 if (!f)
                     continue;
@@ -1014,12 +1045,13 @@ namespace Engine
         }
         // One INFO line per planet that has species (life worlds only — a few hundred galaxy-wide):
         // the evidence for M3 (partial -> event + XP) and L1 (already complete -> no write).
-        if (floraNew || faunaNew || already)
+        if (floraNew || faunaNew || already || toppedUp)
             spdlog::info("Species[planet 0x{:08X}]: {} flora + {} fauna completed now ({} first-scan event newly=1, "
                          "{} finished from a partial hand scan event newly=0), {} already complete (no write, no "
-                         "event, no XP), {} XP awards, {} stat fallbacks",
-                         planetId, floraNew, faunaNew, floraNew + faunaNew - partial, partial, already, xpCount,
-                         floraFallback + faunaFallback);
+                         "event, no XP), {} scan count topped up (complete only with Instant Scan on; no event, no "
+                         "XP), {} XP awards, {} stat fallbacks",
+                         planetId, floraNew, faunaNew, floraNew + faunaNew - partial, partial, already, toppedUp,
+                         xpCount, floraFallback + faunaFallback);
         return marked;
     }
 
@@ -2213,8 +2245,87 @@ namespace Engine
         }
         g_vanillaAnimalScanCount = settings->GetSetting<std::int32_t>("iHandScannerAnimalCountBase", -1);
         g_vanillaPlantScanCount  = settings->GetSetting<std::int32_t>("iHandScannerPlantsCountBase", -1);
+        if (const auto strict = std::max(g_vanillaAnimalScanCount, g_vanillaPlantScanCount); strict > 0)
+            g_strictScanCount.store(strict, std::memory_order_relaxed);
         spdlog::info("CaptureVanillaScanCounts: iHandScannerAnimalCountBase={} iHandScannerPlantsCountBase={}",
                      g_vanillaAnimalScanCount, g_vanillaPlantScanCount);
+    }
+
+    // Make Instant Scan results permanent. Walks every life planet the player has a knowledge entry
+    // for and tops up the scan count of any species the game reported fully scanned under a LOWERED
+    // requirement (count below StrictScanCount, percent at 100 — a single scan with Instant Scan on,
+    // or any scan made with a pre-toggle version of this mod, where Instant Scan was always on).
+    // Without this those species, and their planet's survey, drop below 100% the moment Instant Scan
+    // is off. SILENT by design: the game already sent the scan event, XP and Statistics when the
+    // player scanned them, and no survey check runs (the planet is being restored, not completed —
+    // a survey-complete here would be a second one). Run from the SetInstantScan native, i.e. after
+    // every save load, loading screen and Pause/Settings close. Skipped while a completion run holds
+    // the gate (that run tops up the planets it touches itself) and when the plugin data is unusable.
+    // Bounded by the authored species lists; per-planet fault isolation.
+    int TopUpInstantScannedSpecies()
+    {
+        {
+            std::lock_guard lock(g_runGateMtx);
+            if (g_runActive)
+                return 0;
+        }
+        if (!Esm::GetParseHealth().Usable())
+            return 0;
+        const auto db = GetKnowledgeDB();
+        if (!db)
+            return 0;
+        int species = 0, planets = 0, faulted = 0;
+        for (const auto& [planetId, list] : Esm::GetPlanetSpecies())
+        {
+            try
+            {
+                std::uint8_t* const subobj = ResolvePlanetSubobj(db, planetId);
+                if (!subobj)
+                    continue;  // never discovered -> nothing scanned there
+                int here = 0;
+                for (const auto sf : list)
+                {
+                    std::uint32_t key = CanonicalFormId(RE::TESForm::LookupByID(sf));
+                    if (key == 0)
+                        key = sf;
+                    const std::uint32_t keys[2] = {key, sf};
+                    const int           nKeys   = (sf != key) ? 2 : 1;
+                    for (int k = 0; k < nKeys; ++k)
+                    {
+                        const auto st = ReadSpeciesSlotState(subobj, keys[k]);
+                        if (!st.NeedsTopUp())
+                            continue;
+                        if (MarkSpeciesScannedForPlanet(planetId, keys[k], kDefaultScanDelta, subobj) == 1)
+                        {
+                            ++here;
+                            spdlog::debug("InstantScanRepair: planet 0x{:08X} species 0x{:08X} key 0x{:08X} count {} "
+                                          "-> topped up",
+                                          planetId, sf, keys[k], st.count);
+                        }
+                    }
+                }
+                if (here > 0)
+                {
+                    ++planets;
+                    species += here;
+                    spdlog::info("InstantScanRepair: planet 0x{:08X} — {} species slot(s) had a scan count below the "
+                                 "normal requirement ({}) -> topped up",
+                                 planetId, here, StrictScanCount());
+                }
+            }
+            catch (...)
+            {
+                ++faulted;
+            }
+        }
+        if (species > 0)
+            spdlog::info("InstantScanRepair: {} species slot(s) on {} planet(s) were complete only while Instant Scan "
+                         "is on; their scan count is now topped up so they stay fully scanned with it off (no "
+                         "event, no XP, no Statistics change)",
+                         species, planets);
+        if (faulted > 0)
+            spdlog::warn("InstantScanRepair: {} planet(s) faulted and were skipped", faulted);
+        return species;
     }
 
     // Apply (on) or restore (off) the scan-count GMSTs. Idempotent: logs and writes only on a change.
@@ -2575,9 +2686,15 @@ namespace Papyrus
 
     // Papyrus _SyncInstantScan() hands the "Instant Scan" toggle value here (fail-closed: an unresolved
     // toggle arrives as false). Only sets two GMSTs — no knowledge-DB / run-cache access, so no run gate.
+    // It also runs the Instant Scan repair (Engine::TopUpInstantScannedSpecies): this native is called
+    // after every save load, loading screen and Pause/Settings close, which is exactly when a species
+    // scanned under Instant Scan needs to be made permanent. That part writes the knowledge database,
+    // which is why this native is bound like the other database writers (kEngineThread).
     bool SetInstantScan(std::monostate, bool enabled)
     {
-        return Engine::SetInstantScan(enabled);
+        const bool ok = Engine::SetInstantScan(enabled);
+        Engine::TopUpInstantScannedSpecies();
+        return ok;
     }
 
     // PURE: Papyrus CompleteSurveyIfEnabled calls this when the Hand Scanner toggle reads off (or its

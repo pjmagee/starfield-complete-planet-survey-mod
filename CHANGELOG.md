@@ -64,6 +64,12 @@ in-game as a set.
   few seconds while its toggle is off; a hand scan inside an interior no longer shows a "leave your
   ship" style message.
 
+- **Instant Scan results are permanent** — a species scanned once with Instant Scan on is stored by
+  the game with a scan count of 1, so it (and its planet's survey) stopped counting when Instant Scan
+  was turned off. The mod now tops up those counts after every load, loading screen and Settings
+  close, silently (no XP / event / Statistics). This also repairs saves from versions where Instant
+  Scan was always on.
+
 ### Changed
 
 - Natives that write the knowledge database are bound not tasklet-callable, like the game's own
