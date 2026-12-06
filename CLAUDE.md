@@ -102,6 +102,11 @@ hook, ScanLevelChanged; also repaints the star-map panel in place). See `docs/CO
 - **Formless scripts unbind on quit-to-menu** — the VM drops their types on session teardown, which
   unbinds the natives; Main.cpp re-binds per session. Any NEW native must be registered in that same
   re-bind path or it dies after a Main-Menu reload.
+- **Instant Scan never writes game settings** — the game stores a scan COUNT per species and re-judges
+  it against the live requirement (`iHandScanner*CountBase` minus perks) every time, so lowering the
+  GMST made survey % flip with the toggle. It is a call-site hook (`ID_52157`→`ID_52158`) that raises
+  the ctx delta byte so one real scan adds the full count and the engine does the rest. Owner's rule:
+  flipping a setting must never change survey state.
 - **New engine bindings go in the X-macro table** (`CPS_RELOC_IDS`/`CPS_HOOKSITE_IDS` in Main.cpp):
   it generates the declaration, the load-time versionlib probe, AND the direct-RVA assignment in one
   list. A bare `REL::ID`/`REL::Relocation` outside it bypasses the probe and reintroduces the

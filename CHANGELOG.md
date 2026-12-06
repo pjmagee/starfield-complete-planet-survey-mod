@@ -48,21 +48,26 @@ Orbital Scanner settings carry over.
 > **Behaviour change on upgrade.** v1.6.0 forced "one hand scan completes a species" on everyone.
 > That is now the **Instant Scan** setting and it is **off by default**: after updating, hand scanning
 > needs the game's normal number of scans unless you turn Instant Scan on in Settings > Gameplay.
-> Species you already completed with one scan under v1.6.0 are kept complete (see "Instant Scan
-> results are permanent" below).
+> Species you already completed with one scan under v1.6.0 are kept complete (see "One-scan
+> completions are permanent" below). Species you had only partly scanned (1-7 scans of a species you
+> never finished) go back to showing as partly scanned, because v1.6.0 made the game count them as
+> done without storing them as done.
 
 In-game status (author's save, SFSE log checked): single-planet completion, re-run, partly scanned
 species, the toggles, Hand Scanner auto-complete, the outpost unlock and one full galaxy run are
 verified. **Not yet verified in-game:** the survey-mission and trait-mission protection, the "scan a
-creature" quest re-check, the refusal on unreadable plugin data, and the Instant Scan stored-count
-fix.
+creature" quest re-check, the refusal on unreadable plugin data, and Instant Scan in its final form
+(the scan-step hook and the old-save repair).
 
 ### Added
 
 - **Instant Scan setting** (Settings > Gameplay, GPOF `0x80E`, default **off**) — one hand scan
-  completes a plant or creature. Independent of the Hand Scanner and Orbital Scanner settings. Off
-  restores the scan counts the game loaded (vanilla, or whatever another mod set). Applied after
-  every game load, when a loading screen closes, and when the Pause/Settings menu closes.
+  completes a plant or creature: the scan is recorded as the full number of scans the game requires
+  (8 in the base game), and the game itself then completes the species with its normal XP, scan
+  event and Statistics. The game's scan settings are never changed, so flipping the toggle changes
+  nothing in a save; it only decides what the next scan adds. Independent of the Hand Scanner and
+  Orbital Scanner settings. Read after every game load, when a loading screen closes, and when the
+  Pause/Settings menu closes.
 
 ### Fixed
 
@@ -70,14 +75,14 @@ fix.
   be selected for outpost farming, with the same Botany / Zoology rank the game itself requires.
   v1.6.0 left out the scan markers those builders check. Re-running a completion upgrades planets
   that an older version completed.
-- **Instant Scan results are permanent** — the game does not store "fully scanned"; it stores a
-  scan count and compares it with the number currently required. A species completed with one scan
-  (every hand scan under v1.6.0) was stored with a count of 1, so it would stop counting, and its
-  planet would drop below 100%, as soon as one-scan mode was off. The mod now stores the full normal
-  count (8 in the base game) straight after such a scan, and checks every discovered planet after
-  each load, loading screen and Settings close, which repairs v1.6.0 saves without any command. A
-  completion command that meets such a species raises its count the same way. Only the count is
-  raised: no extra XP, scan event or Statistics.
+- **One-scan completions are permanent** — the game does not store "fully scanned"; it stores a
+  scan count and compares it with the number currently required. v1.6.0 lowered that requirement
+  to 1, so every species it "completed" with one hand scan was stored with a count of 1 and only
+  counted while the requirement stayed lowered. One-scan completion no longer lowers the
+  requirement (see Instant Scan above), and saves from v1.6.0 are repaired without any command:
+  after each load, loading screen and Settings close, a species stored as complete with a low count
+  has its count raised to the normal requirement. A completion command that meets such a species
+  does the same. Only the count is raised: no extra XP, scan event or Statistics.
 - **Trait missions no longer get stranded** — traits are now discovered the way the game's own
   script does it (`Planet.SetTraitKnown`, trait XP, and the `SQ_PlanetTraitDiscovered` event), so
   an accepted mission-board trait mission can complete when a command discovers its trait. v1.6.0
@@ -123,7 +128,7 @@ fix.
   `SetTraitKnown` / `SetScanned`. This does not put them on the main thread; taking the game's
   knowledge-database lock around the mod's writes is still open.
 - More SFSE log lines (`SurveyCheck[...]`, `Species[planet ...]`, `Traits[...]`, `Stats[...]`,
-  `SurveyMission:`, `ScanQuest[...]`, `InstantScan:`, `InstantScanRepair:`, `EsmWarmup:`,
+  `SurveyMission:`, `ScanQuest[...]`, `InstantScanHook:`, `InstantScan:`, `InstantScanRepair:`, `EsmWarmup:`,
   `Toggle sync:`) so a log shows what each completion did, including the Statistics before and
   after.
 
