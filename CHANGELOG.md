@@ -54,7 +54,8 @@ Orbital Scanner settings carry over.
 In-game status (author's save, SFSE log checked): single-planet completion, re-run, partly scanned
 species, the toggles, Hand Scanner auto-complete, the outpost unlock and one full galaxy run are
 verified. **Not yet verified in-game:** the survey-mission and trait-mission protection, the "scan a
-creature" quest re-check, and the Instant Scan stored-count fix.
+creature" quest re-check, the refusal on unreadable plugin data, and the Instant Scan stored-count
+fix.
 
 ### Added
 
@@ -74,8 +75,9 @@ creature" quest re-check, and the Instant Scan stored-count fix.
   (every hand scan under v1.6.0) was stored with a count of 1, so it would stop counting, and its
   planet would drop below 100%, as soon as one-scan mode was off. The mod now stores the full normal
   count (8 in the base game) straight after such a scan, and checks every discovered planet after
-  each load, loading screen and Settings close, which repairs v1.6.0 saves without any command.
-  Only the count is raised: no extra XP, scan event, Statistics or survey-complete.
+  each load, loading screen and Settings close, which repairs v1.6.0 saves without any command. A
+  completion command that meets such a species raises its count the same way. Only the count is
+  raised: no extra XP, scan event or Statistics.
 - **Trait missions no longer get stranded** — traits are now discovered the way the game's own
   script does it (`Planet.SetTraitKnown`, trait XP, and the `SQ_PlanetTraitDiscovered` event), so
   an accepted mission-board trait mission can complete when a command discovers its trait. v1.6.0
@@ -102,7 +104,8 @@ creature" quest re-check, and the Instant Scan stored-count fix.
   has a living target creature loaded; otherwise it is left alone.
 - **Unreadable plugin data fails closed** — `CompleteBarrenPlanets`, `CompleteLifePlanets` and
   `CompleteAllPlanets` refuse with a message if the game's plugin files could not be read, instead
-  of treating every world as barren.
+  of treating every world as barren. If only some plugin files fail, the planets that belong to
+  them are left out of the barren sweep.
 - **Interior message** — a typed command inside a building or cave now says "Go outside first"
   instead of "Exit your ship first", and Hand Scanner auto-complete stays silent there.
 
