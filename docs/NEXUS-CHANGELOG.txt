@@ -1,20 +1,35 @@
 [b]Version 1.7.0[/b]
 
+[b]New[/b]
 [list]
-[*][b]One-scan completion is now a setting, and it is off by default.[/b] Version 1.6.0 made one hand scan complete a plant or creature for everyone. That is now the [b]Instant Scan[/b] toggle (Settings, Gameplay). After updating, hand scanning needs the game's normal number of scans unless you turn Instant Scan on.
-[*][b]One-scan completions are stored properly.[/b] 1.6.0 made one scan count by lowering the game's "scans required" setting, so the save only held a count of 1. Instant Scan no longer touches the game's settings: one scan is recorded as the full count the game requires, and the game completes the species itself. Switching the setting on or off never changes your survey percentages. Species you completed with one scan under 1.6.0 are repaired automatically when the save loads. Species you had only partly scanned show as partly scanned again.
-[*][b]Outpost Greenhouse and Animal Husbandry now work with completed species.[/b] Plants and creatures completed by the mod can be picked for outpost farming, with the same Botany or Zoology rank the game normally asks for. Re-run a completion once on planets an older version completed.
-[*][b]Completions give the game's normal XP.[/b] You now get scan XP for each plant and creature and trait XP for each trait, the same amounts as a real scan. A whole-galaxy run gives a lot of XP at once, so read "Watch the XP" on the mod page first.
-[*][b]Trait missions are no longer left stuck.[/b] Traits are discovered the way the game does it, so an accepted mission-board trait mission can finish when a command discovers its trait.
-[*][b]Survey missions are finished for you.[/b] The game only finishes a "Survey <planet>" mission if your ship is at the planet when it reaches 100%, so in 1.6.0 completing it from elsewhere left the mission stuck. Every command now finishes any accepted survey mission whose planet is fully surveyed, wherever your ship is, and a mission that was already stuck is finished the next time you run a command. If you run a system or galaxy command while at a mission planet, that planet is done first so the other planets keep their Survey Data.
-[*][b]No duplicate rewards.[/b] A planet already at 100% no longer gets a second "survey complete" (extra Survey Data slate, inflated Planets Fully Surveyed), and running a command twice changes nothing.
-[*][b]Statistics are more accurate.[/b] A species you had partly scanned by hand now counts in Flora / Fauna Fully Scanned when the mod finishes it.
-[*][b]"Scan a creature" quests[/b] are asked to re-check after a completion on the planet you are standing on.
-[*][b]Safer when game files can't be read.[/b] The barren, life and galaxy commands refuse with a message instead of guessing.
-[*][b]DLL + scripts + ESM update.[/b] The ESM gains one new record (the Instant Scan toggle). Existing records and Settings toggles are unchanged, so your saves and toggle choices carry over.
+[*][b]Instant Scan setting.[/b] Settings > Gameplay, off by default. While it is on, one hand scan completes a plant or creature.
+[*][b]Survey missions are finished for you.[/b] An accepted mission-board "Survey <planet>" mission now completes as soon as its planet reaches 100%, whether a command, the Hand Scanner or the Orbital Scanner got it there, and wherever your ship is.
 [/list]
 
-Built for Starfield 1.16.244 / SFSE 0.2.21 (layouts also verified for 1.16.236 and 1.16.242).
+[b]Changed[/b]
+[list]
+[*][b]One-scan completion is no longer forced on everyone.[/b] 1.6.0 made every hand scan complete the species. That is now the Instant Scan setting. After updating, turn it on if you want it.
+[*][b]Completions give the game's normal XP.[/b] Scan XP for each plant and creature and trait XP for each trait, the same amounts as real scans. A whole-galaxy run gives a lot of XP at once, so read "Watch the XP" on the mod page first.
+[/list]
+
+[b]Fixed[/b]
+[list]
+[*][b]Outpost Greenhouse and Animal Husbandry.[/b] Plants and creatures completed by the mod can be picked for outpost farming, with the same Botany or Zoology rank the game normally asks for. Re-run a completion once on planets an older version completed.
+[*][b]Survey percentages no longer change when you flip a setting.[/b] One scan is now saved as the full scan count the game requires, and the game's own scan settings are never touched.
+[*][b]Saves from 1.6.0.[/b] Species you completed with one scan are repaired automatically when the save loads. Species you had only partly scanned show as partly scanned again.
+[*][b]Trait missions.[/b] An accepted "Locate <trait>" mission completes when a command discovers the trait.
+[*][b]Stuck survey missions.[/b] Completing a mission's planet from somewhere else no longer leaves the mission stuck. A mission that is already stuck is finished the next time you run any completion command.
+[*][b]"Scan a creature" quests (Creature Analysis).[/b] The quest advances when a command completes the creature on the planet you are on.
+[*][b]No duplicate rewards.[/b] A planet already at 100% gets no second Survey Data slate or Statistics count, and running a command twice changes nothing.
+[*][b]Statistics.[/b] A species you had partly scanned by hand now counts in Flora / Fauna Fully Scanned when the mod finishes it.
+[*][b]Unreadable game files.[/b] The barren, life and galaxy commands refuse with a message instead of guessing.
+[/list]
+
+[b]Updating[/b]
+[list]
+[*][b]Replace all four files.[/b] The DLL, both scripts and the ESM. The ESM gains one record (the Instant Scan toggle). Your saves and existing Settings toggles carry over.
+[*][b]Game version.[/b] Built and tested on Starfield 1.16.244 / SFSE 0.2.21.
+[/list]
 
 [b]Version 1.6.0[/b]
 
