@@ -2379,12 +2379,26 @@ namespace Engine
     // the count writer: `ID_124898(subobj, ctx[+4], *(u8*)(ctx + 8))`).
     constexpr std::size_t kScanCtxPlanetIdOff = 0x00;  // u32 planet id (ID_52188)
     constexpr std::size_t kScanCtxSpeciesOff  = 0x04;  // u32 species form id = the slot key
-    constexpr std::size_t kScanCtxDeltaOff    = 0x08;  // u8 scans to add; ID_52157 always passes 1
+    constexpr std::size_t kScanCtxDeltaOff    = 0x08;  // u8 scans to add; ID_52157 always writes the immediate 1
+    // ID_52157's OTHER stack struct, the one it later hands to the survey check (ID_97853): it sits
+    // 0x30 below the scan ctx in the same frame ([RSP+0x38] vs [RSP+0x68], verified in the 1.16.244
+    // disassembly 2026-12-06) and is filled BEFORE the writer is called: {u32 planetId, f32 prevPct,
+    // u8 reason, u8 alreadyComplete}. The reason byte is ID_52157's param_3 — WHO is scanning:
+    //   7   the hand scanner's scan process (ID_90506)        <- the only one Instant Scan boosts
+    //   0xB ID_52158's own recursion for linked marker forms   (vanilla: +1 per parent scan)
+    //   6   map-marker forms (ID_52163); others forward their caller's reason (Papyrus SetScanned ...)
+    // The planet id stored there doubles as a layout fingerprint: if it does not match the scan ctx's
+    // planet id, this is not the frame we know (another game build) and nothing is changed.
+    constexpr std::ptrdiff_t kScanCtxToSurveyCtx    = -0x30;
+    constexpr std::size_t    kSurveyCtxPlanetIdOff  = 0x00;
+    constexpr std::size_t    kSurveyCtxReasonOff    = 0x08;
+    constexpr std::uint8_t   kScanReasonHandScanner = 7;
 
     // INSTANT SCAN, the behaviour. Called from InstantScanHook BEFORE the engine's per-scan writer
     // runs, on the game's own scan thread, inside the shared database scope ID_52157 has already
     // entered. Reads one slot (pure lookup — the same lookup the writer does next) and, for a plant
-    // or creature that is not complete yet, changes the delta byte from 1 to what is still missing.
+    // or creature that the HAND SCANNER is scanning and that is not complete yet, changes the delta
+    // byte from 1 to what is still missing.
     // The engine's completion test is `old < required && required <= new` (and percent is clamped to
     // 100), so landing exactly on the base requirement completes it under any perk state. Touches
     // nothing but that one byte of the caller's stack ctx; anything unexpected leaves the scan as the
@@ -2399,10 +2413,22 @@ namespace Engine
             const auto  planetId = *reinterpret_cast<const std::uint32_t*>(ctx + kScanCtxPlanetIdOff);
             const auto  key      = *reinterpret_cast<const std::uint32_t*>(ctx + kScanCtxSpeciesOff);
             auto&       delta    = *(ctx + kScanCtxDeltaOff);
-            // Layout sanity: the game only ever passes 1 here. Anything else means this is not the
-            // ctx we know (a patched build) -> leave it alone.
-            if (!planetId || !key || delta != 1)
+            // Layout sanity: the game only ever passes 1 here, and the survey-check struct in the same
+            // frame carries the same planet id. Anything else means this is not the frame we know (a
+            // patched build) -> leave the scan alone, and say so once.
+            const auto* const surveyCtx = ctx + kScanCtxToSurveyCtx;
+            if (!planetId || !key || delta != 1 ||
+                *reinterpret_cast<const std::uint32_t*>(surveyCtx + kSurveyCtxPlanetIdOff) != planetId)
+            {
+                static std::atomic<bool> warned {false};
+                if (!warned.exchange(true))
+                    spdlog::error("InstantScan: the game's scan context does not look as expected (planet 0x{:08X}, "
+                                  "species 0x{:08X}, step {}) -> Instant Scan is inactive on this game build; "
+                                  "scans count once, as in vanilla",
+                                  planetId, key, delta);
                 return;
+            }
+            const std::uint8_t reason = *(surveyCtx + kSurveyCtxReasonOff);
             auto* const form = RE::TESForm::LookupByID(key);
             if (!form)
                 return;
@@ -2420,6 +2446,16 @@ namespace Engine
             const auto st = ReadSpeciesSlotState(subobj, key);
             if (st.count >= need)
                 return;  // already at the requirement (the scanner should not offer it) -> plain +1
+            if (reason != kScanReasonHandScanner)
+            {
+                // A plant / creature scan that did not come from the hand scanner (a script's
+                // SetScanned, a linked form): Instant Scan is about hand scans only. Logged so a
+                // hand-scan path with an unexpected reason would show up in a test log.
+                spdlog::info("InstantScan: planet 0x{:08X} species 0x{:08X} scanned by something other than the hand "
+                             "scanner (reason {}) -> counts once, as in vanilla",
+                             planetId, key, reason);
+                return;
+            }
             delta = static_cast<std::uint8_t>(need - st.count);
             spdlog::info("InstantScan: planet 0x{:08X} species 0x{:08X} ({}) scan count {} -> {} in this one scan "
                          "(game requirement untouched; the game's own scan routine completes it)",
