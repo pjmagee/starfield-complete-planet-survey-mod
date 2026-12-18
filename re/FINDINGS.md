@@ -267,12 +267,12 @@ not re-introduced as findings.
 8. **The surface-tree `tree+0x58` "biome list" lead is dead** — the live dump shows `tree+0x58` is a
    value/form-id (`0x17C3A`), not a `BSTArray` data pointer. CommonLibSF's `BGSSurfaceTree
    BSTArray<uint32> @0x58` mapping is guessed/wrong; the biome→tile mapping is the opaque `tree+0x68`
-   tile array. (`in-game` hex dump)
+   tile array. (`in-game` hex dump — `re/ghidra/output/surfacetree-biome-gate-2026-04-15.md`)
 
 9. **No ref-free "planet → flora/fauna species list" runtime path exists.** Every enumerator
    (`ID_83010`/`ID_83012`/`ID_90531`) is land-gated (reads `db+0x300`, empty off-planet) or resolves
    the planet via `ID_52188(player)` (current-position-bound). The species list IS recoverable, but only
-   by **statically parsing the PNDT/PPBD from the ESM** (§3.4), not from the live knowledge DB. (`in-game` + `decompile-verified`)
+   by **statically parsing the PNDT/PPBD from the ESM** (§3.4), not from the live knowledge DB. (`in-game` + `decompile-verified` — `re/ghidra/output/biome-body.txt`, `id_51413.txt`, `id_83011_83013.txt`)
 
 ### Frida caveat
 
